@@ -47,8 +47,14 @@ export const SourceInspectorModal: React.FC<SourceInspectorModalProps> = ({
             <p className="text-sm text-slate-500 text-center py-8">No source chunks retrieved.</p>
           ) : (
             chunks.map((chunk, idx) => {
-              const citationLabel = `Page ${chunk.pageNumber}, ${chunk.sectionOrPara}`;
-              const isHighlighted = highlightCitation && citationLabel.includes(highlightCitation);
+              const isExcel = chunk.sourceType === 'excel' || Boolean(chunk.sheetName);
+              const citationLabel = isExcel
+                ? `Sheet: ${chunk.sheetName || `Sheet ${chunk.pageNumber}`}, ${chunk.rowRange || chunk.sectionOrPara}`
+                : `Page ${chunk.pageNumber}, ${chunk.sectionOrPara}`;
+              const isHighlighted =
+                highlightCitation &&
+                (citationLabel.includes(highlightCitation) ||
+                  highlightCitation.includes(chunk.sheetName || `Page ${chunk.pageNumber}`));
 
               return (
                 <div
@@ -65,7 +71,9 @@ export const SourceInspectorModal: React.FC<SourceInspectorModalProps> = ({
                         Chunk #{idx + 1}
                       </span>
                       <span className="text-xs font-medium text-slate-700">
-                        Page {chunk.pageNumber} • {chunk.sectionOrPara}
+                        {isExcel
+                          ? `Sheet: ${chunk.sheetName || `Sheet ${chunk.pageNumber}`} • ${chunk.rowRange || chunk.sectionOrPara}`
+                          : `Page ${chunk.pageNumber} • ${chunk.sectionOrPara}`}
                       </span>
                       {isHighlighted && (
                         <span className="flex items-center gap-1 text-[11px] font-medium text-blue-700 bg-blue-100 px-1.5 py-0.5 rounded">

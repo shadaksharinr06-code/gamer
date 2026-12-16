@@ -2,6 +2,7 @@ import React, { useState, useRef } from 'react';
 import {
   UploadCloud,
   FileText,
+  FileSpreadsheet,
   CheckCircle,
   AlertTriangle,
   RotateCcw,
@@ -67,8 +68,10 @@ export const DocumentUpload: React.FC<DocumentUploadProps> = ({
 
     // Validate extension
     const ext = file.name.split('.').pop()?.toLowerCase();
-    if (!['pdf', 'docx', 'txt'].includes(ext || '')) {
-      setErrorMessage('Unsupported file format. Please upload a PDF, DOCX, or TXT file.');
+    if (!['pdf', 'docx', 'txt', 'xlsx', 'xls', 'csv'].includes(ext || '')) {
+      setErrorMessage(
+        'Unsupported file format. Please upload a PDF, Excel (.xlsx, .xls, .csv), DOCX, or TXT file.'
+      );
       return;
     }
 
@@ -151,7 +154,7 @@ export const DocumentUpload: React.FC<DocumentUploadProps> = ({
           <input
             ref={fileInputRef}
             type="file"
-            accept=".pdf,.docx,.txt,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain"
+            accept=".pdf,.docx,.txt,.xlsx,.xls,.csv,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv,text/plain"
             onChange={handleFileSelect}
             className="hidden"
           />
@@ -174,10 +177,10 @@ export const DocumentUpload: React.FC<DocumentUploadProps> = ({
                 <UploadCloud className="w-8 h-8" />
               </div>
               <h3 className="text-base font-semibold text-slate-800 mb-1">
-                Drag & drop your document here
+                Drag & drop your document or spreadsheet here
               </h3>
               <p className="text-xs text-slate-500 mb-3">
-                Supports <span className="font-medium text-slate-700">PDF, DOCX, TXT</span> up to 25MB
+                Supports <span className="font-medium text-slate-700">PDF, Excel (.xlsx, .xls, .csv), DOCX, TXT</span> up to 25MB
               </p>
               <span className="px-3.5 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 rounded-lg hover:bg-blue-100 transition-colors">
                 Browse Files
@@ -197,8 +200,18 @@ export const DocumentUpload: React.FC<DocumentUploadProps> = ({
         <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs">
           <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
             <div className="flex items-center gap-3 min-w-0">
-              <div className="p-2.5 rounded-xl bg-blue-50 text-blue-600 border border-blue-100 shrink-0">
-                <File className="w-6 h-6" />
+              <div
+                className={`p-2.5 rounded-xl border shrink-0 ${
+                  currentDocument.sourceType === 'excel'
+                    ? 'bg-emerald-50 text-emerald-600 border-emerald-100'
+                    : 'bg-blue-50 text-blue-600 border-blue-100'
+                }`}
+              >
+                {currentDocument.sourceType === 'excel' ? (
+                  <FileSpreadsheet className="w-6 h-6" />
+                ) : (
+                  <File className="w-6 h-6" />
+                )}
               </div>
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
@@ -209,13 +222,29 @@ export const DocumentUpload: React.FC<DocumentUploadProps> = ({
                     <CheckCircle className="w-3 h-3" /> Ready
                   </span>
                 </div>
-                <div className="flex items-center gap-3 text-xs text-slate-500 mt-1">
+                <div className="flex flex-wrap items-center gap-2 sm:gap-3 text-xs text-slate-500 mt-1">
                   <span>{formatFileSize(currentDocument.size)}</span>
                   <span>•</span>
-                  <span>{currentDocument.pageCount} {currentDocument.pageCount === 1 ? 'Page' : 'Pages'}</span>
+                  <span>
+                    {currentDocument.sourceType === 'excel'
+                      ? `${currentDocument.pageCount} ${currentDocument.pageCount === 1 ? 'Sheet' : 'Sheets'}`
+                      : `${currentDocument.pageCount} ${currentDocument.pageCount === 1 ? 'Page' : 'Pages'}`}
+                  </span>
                   <span>•</span>
                   <span>{currentDocument.chunkCount} Chunks indexed</span>
                 </div>
+                {currentDocument.sheetNames && currentDocument.sheetNames.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 mt-2">
+                    {currentDocument.sheetNames.map((sName) => (
+                      <span
+                        key={sName}
+                        className="px-2 py-0.5 text-[10px] font-medium rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200"
+                      >
+                        Sheet: {sName}
+                      </span>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
 

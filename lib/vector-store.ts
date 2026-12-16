@@ -3,7 +3,7 @@ import path from 'path';
 import os from 'os';
 import OpenAI from 'openai';
 import { GoogleGenerativeAI } from '@google/generative-ai';
-import { DocumentChunk } from './types';
+import { DocumentChunk, SourceType, TabularSheet } from './types';
 
 interface SessionData {
   chunks: DocumentChunk[];
@@ -12,7 +12,10 @@ interface SessionData {
     pageCount: number;
     chunkCount: number;
     uploadedAt: string;
+    sourceType?: SourceType;
+    sheetNames?: string[];
   };
+  tabularSheets?: TabularSheet[];
   bm25Index: {
     avgDocLen: number;
     docLengths: number[];
@@ -180,8 +183,18 @@ export class VectorStore {
   public async storeDocumentChunks(
     sessionId: string,
     chunks: DocumentChunk[],
-    metadata: { filename: string; pageCount: number; chunkCount: number },
-    options: { apiKey?: string; provider?: 'openai' | 'gemini' | 'local' } = {}
+    metadata: {
+      filename: string;
+      pageCount: number;
+      chunkCount: number;
+      sourceType?: SourceType;
+      sheetNames?: string[];
+    },
+    options: {
+      apiKey?: string;
+      provider?: 'openai' | 'gemini' | 'local';
+      tabularSheets?: TabularSheet[];
+    } = {}
   ): Promise<void> {
     const bm25Index = this.buildBM25Index(chunks);
 
@@ -194,6 +207,7 @@ export class VectorStore {
 
     const enrichedChunks: DocumentChunk[] = chunks.map((c, i) => ({
       ...c,
+      sourceType: c.sourceType || metadata.sourceType,
       embedding: embeddings ? embeddings[i] : undefined,
     }));
 
@@ -203,6 +217,7 @@ export class VectorStore {
         ...metadata,
         uploadedAt: new Date().toISOString(),
       },
+      tabularSheets: options.tabularSheets,
       bm25Index,
       apiKey: options.apiKey,
       provider: options.provider || (options.apiKey ? 'openai' : 'local'),
@@ -219,6 +234,7 @@ export class VectorStore {
         JSON.stringify({
           chunks: enrichedChunks,
           metadata: sessionObj.metadata,
+          tabularSheets: sessionObj.tabularSheets,
           apiKey: sessionObj.apiKey,
           provider: sessionObj.provider,
         })
@@ -294,6 +310,7 @@ export class VectorStore {
             session = {
               chunks: data.chunks,
               metadata: data.metadata,
+              tabularSheets: data.tabularSheets,
               bm25Index,
               apiKey: data.apiKey,
               provider: data.provider,

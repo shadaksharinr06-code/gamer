@@ -53,27 +53,25 @@ export async function POST(req: NextRequest) {
     const arrayBuffer = await file.arrayBuffer();
     const buffer = Buffer.from(arrayBuffer);
 
-    // 1. Parse document text & page layout
+    // 1. Parse document text, pages, or spreadsheet sheets
     const parseResult = await parseDocument(buffer, filename, mimeType);
 
-    // 2. Split into chunks (chunk_size=1000, chunk_overlap=150)
+    // 2. Split into chunks (chunk_size=1000, chunk_overlap=150) or use structured row-group chunks
     const splitter = new RecursiveTextSplitter({ chunkSize: 1000, chunkOverlap: 150 });
-    const chunks = splitter.createChunksFromPages(parseResult.pages, filename);
+    const chunks = splitter.createChunksFromParsedResult(parseResult, filename);
 
     if (chunks.length === 0) {
-      return NextResponse.json(
-        {
-          error:
-            'Could not extract readable text from document. If this is a scanned PDF image, OCR is required.',
-        },
-        { status: 422 }
-      );
+      const emptyMsg =
+        parseResult.sourceType === 'excel'
+          ? 'The uploaded spreadsheet contains no readable rows or populated cells.'
+          : 'Could not extract readable text from document. If this is a scanned PDF image, OCR is required.';
+      return NextResponse.json({ error: emptyMsg }, { status: 422 });
     }
 
     const apiKey = (formData.get('apiKey') as string) || undefined;
     const provider = (formData.get('provider') as any) || undefined;
 
-    // 3. Store in vector store with embeddings & BM25 index
+    // 3. Store in vector store with embeddings, BM25 index, & tabular sheets
     await vectorStore.storeDocumentChunks(
       sessionId,
       chunks,
@@ -81,16 +79,37 @@ export async function POST(req: NextRequest) {
         filename,
         pageCount: parseResult.pageCount,
         chunkCount: chunks.length,
+        sourceType: parseResult.sourceType,
+        sheetNames: parseResult.sheetNames,
       },
-      { apiKey, provider }
+      {
+        apiKey,
+        provider,
+        tabularSheets: parseResult.tabularSheets,
+      }
     );
+
+    // Keep client-side rehydration payload within Vercel's 4.5MB limit
+    let clientTabularSheets = parseResult.tabularSheets;
+    if (clientTabularSheets && clientTabularSheets.length > 0) {
+      const approxRows = clientTabularSheets.reduce((acc, s) => acc + s.rows.length, 0);
+      if (approxRows > 1500) {
+        clientTabularSheets = clientTabularSheets.map((s) => ({
+          ...s,
+          rows: s.rows.slice(0, Math.min(s.rows.length, 500)),
+          truncated: true,
+        }));
+      }
+    }
 
     const metadata: DocumentMetadata = {
       id: sessionId,
       name: filename,
       size: file.size,
       type: mimeType || 'application/octet-stream',
+      sourceType: parseResult.sourceType,
       pageCount: parseResult.pageCount,
+      sheetNames: parseResult.sheetNames,
       chunkCount: chunks.length,
       uploadedAt: new Date().toISOString(),
       isScannedWarning: parseResult.isScannedWarning,
@@ -101,7 +120,13 @@ export async function POST(req: NextRequest) {
         pageNumber: c.pageNumber,
         sectionOrPara: c.sectionOrPara,
         sourceFile: c.sourceFile,
+        sourceType: c.sourceType,
+        sheetName: c.sheetName,
+        rowRange: c.rowRange,
+        rowStart: c.rowStart,
+        rowEnd: c.rowEnd,
       })),
+      tabularSheets: clientTabularSheets,
     };
 
     return NextResponse.json({

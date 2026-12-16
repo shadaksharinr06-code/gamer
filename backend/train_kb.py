@@ -1,8 +1,11 @@
 import os
+import glob
 from langchain_community.document_loaders import DirectoryLoader, PyPDFLoader, TextLoader
+from langchain_core.documents import Document
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from langchain_huggingface import HuggingFaceEmbeddings
 from langchain_chroma import Chroma
+from rag_pipeline import _parse_spreadsheet
 
 DOCS_DIR = os.path.join(os.path.dirname(__file__), "docs")
 DB_DIR = os.path.join(os.path.dirname(__file__), "chroma_db")
@@ -10,33 +13,62 @@ DB_DIR = os.path.join(os.path.dirname(__file__), "chroma_db")
 def train_knowledge_base():
     if not os.path.exists(DOCS_DIR):
         os.makedirs(DOCS_DIR)
-        print(f"Created {DOCS_DIR}/ folder. Place your PDF or TXT files inside and run again.")
+        print(f"Created {DOCS_DIR}/ folder. Place your PDF, Excel (.xlsx/.xls/.csv), or TXT files inside and run again.")
         return
 
     # 1. Load all PDF and TXT documents from the folder
     pdf_loader = DirectoryLoader(DOCS_DIR, glob="**/*.pdf", loader_cls=PyPDFLoader)
     txt_loader = DirectoryLoader(DOCS_DIR, glob="**/*.txt", loader_cls=TextLoader)
-    
-    documents = pdf_loader.load() + txt_loader.load()
-    if not documents:
-        print(f"No PDF or TXT files found in {DOCS_DIR}/")
-        print("Please place your .pdf or .txt files inside the folder and re-run.")
-        return
 
-    print(f"Loaded {len(documents)} pages/documents.")
+    text_docs = pdf_loader.load() + txt_loader.load()
+    for d in text_docs:
+        d.metadata["source_type"] = "pdf" if str(d.metadata.get("source", "")).lower().endswith(".pdf") else "txt"
 
-    # 2. Split text into overlapping chunks
+    # 2. Split text documents into overlapping chunks
     splitter = RecursiveCharacterTextSplitter(
         chunk_size=800,
         chunk_overlap=150
     )
-    chunks = splitter.split_documents(documents)
-    print(f"Split into {len(chunks)} searchable chunks.")
+    chunks = splitter.split_documents(text_docs) if text_docs else []
 
-    # 3. Create embeddings and save permanently to ChromaDB
+    # 3. Load and parse Excel / CSV files into structured row-group documents
+    excel_files = (
+        glob.glob(os.path.join(DOCS_DIR, "**", "*.xlsx"), recursive=True)
+        + glob.glob(os.path.join(DOCS_DIR, "**", "*.xls"), recursive=True)
+        + glob.glob(os.path.join(DOCS_DIR, "**", "*.csv"), recursive=True)
+    )
+    for filepath in excel_files:
+        ext = filepath.split(".")[-1].lower()
+        filename = os.path.basename(filepath)
+        with open(filepath, "rb") as f:
+            file_bytes = f.read()
+        excel_chunks, _, _ = _parse_spreadsheet(file_bytes, filename, ext)
+        for chk in excel_chunks:
+            chunks.append(
+                Document(
+                    page_content=chk.text,
+                    metadata={
+                        "source": chk.source_file,
+                        "source_type": "excel",
+                        "sheet_name": chk.sheet_name or "",
+                        "row_range": chk.row_range or "",
+                        "page": chk.page_number - 1,
+                        "section": chk.section_or_para,
+                        "id": chk.id,
+                    },
+                )
+            )
+
+    if not chunks:
+        print(f"No PDF, TXT, or Excel/CSV files found in {DOCS_DIR}/")
+        return
+
+    print(f"Prepared {len(chunks)} searchable chunks across documents & spreadsheets.")
+
+    # 4. Create embeddings and save permanently to ChromaDB
     print("Generating HuggingFace embeddings (BAAI/bge-small-en-v1.5)...")
     embeddings = HuggingFaceEmbeddings(model_name="BAAI/bge-small-en-v1.5")
-    vectorstore = Chroma.from_documents(
+    Chroma.from_documents(
         documents=chunks,
         embedding=embeddings,
         persist_directory=DB_DIR

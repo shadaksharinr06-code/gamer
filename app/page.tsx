@@ -102,7 +102,7 @@ export default function Home() {
             <div>
               <h4 className="text-xs font-bold text-slate-800">1. Grounded In Document</h4>
               <p className="text-xs text-slate-500 mt-0.5">
-                Answers derived exclusively from retrieved chunks with exact page & paragraph citations.
+                Answers derived exclusively from retrieved chunks &amp; sheet data with exact page, sheet, and row citations.
               </p>
             </div>
           </div>

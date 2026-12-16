@@ -65,4 +65,7 @@ docs/
 backend/docs/
 *.sqlite3
 
+# Build cache
+*.tsbuildinfo
+
 .vercel

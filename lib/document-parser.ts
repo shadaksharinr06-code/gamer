@@ -1,11 +1,18 @@
 import pdf from 'pdf-parse';
 import mammoth from 'mammoth';
+import { DocumentChunk, SourceType, TabularSheet } from './types';
+import { parseSpreadsheet } from './spreadsheet-parser';
 
 export interface ParsedDocumentResult {
+  sourceType: SourceType;
   pages: { pageNumber: number; text: string; sectionName?: string }[];
   pageCount: number;
   totalCharacters: number;
   isScannedWarning: boolean;
+  sheetNames?: string[];
+  emptySheetNames?: string[];
+  prechunkedChunks?: DocumentChunk[];
+  tabularSheets?: TabularSheet[];
 }
 
 /**
@@ -30,7 +37,31 @@ export async function parseDocument(
 ): Promise<ParsedDocumentResult> {
   const extension = filename.split('.').pop()?.toLowerCase();
 
-  if (extension === 'pdf' || mimeType === 'application/pdf') {
+  if (
+    extension === 'xlsx' ||
+    extension === 'xls' ||
+    extension === 'csv' ||
+    mimeType === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' ||
+    mimeType === 'application/vnd.ms-excel' ||
+    mimeType === 'text/csv' ||
+    mimeType === 'application/csv'
+  ) {
+    const excelOut = parseSpreadsheet(buffer, filename, extension);
+    return {
+      sourceType: 'excel',
+      pages:
+        excelOut.pages.length > 0
+          ? excelOut.pages
+          : [{ pageNumber: 1, text: '' }],
+      pageCount: excelOut.sheetNames.length || 1,
+      totalCharacters: excelOut.totalCharacters,
+      isScannedWarning: excelOut.isEmptyWorkbook,
+      sheetNames: excelOut.sheetNames,
+      emptySheetNames: excelOut.emptySheetNames,
+      prechunkedChunks: excelOut.chunks,
+      tabularSheets: excelOut.tabularSheets,
+    };
+  } else if (extension === 'pdf' || mimeType === 'application/pdf') {
     return parsePDF(buffer);
   } else if (
     extension === 'docx' ||
@@ -40,7 +71,9 @@ export async function parseDocument(
   } else if (extension === 'txt' || mimeType === 'text/plain') {
     return parseTXT(buffer);
   } else {
-    throw new Error(`Unsupported file type: .${extension}. Please upload PDF, DOCX, or TXT.`);
+    throw new Error(
+      `Unsupported file type: .${extension}. Please upload PDF, Excel (.xlsx, .xls, .csv), DOCX, or TXT.`
+    );
   }
 }
 
@@ -193,6 +226,7 @@ async function parsePDF(buffer: Buffer): Promise<ParsedDocumentResult> {
   const isScannedWarning = totalChars < 50;
 
   return {
+    sourceType: 'pdf',
     pages: pages.length > 0 ? pages : [{ pageNumber: 1, text: '' }],
     pageCount: numPages,
     totalCharacters: totalChars,
@@ -235,6 +269,7 @@ async function parseDOCX(buffer: Buffer): Promise<ParsedDocumentResult> {
 
   const totalChars = rawText.length;
   return {
+    sourceType: 'docx',
     pages: pages.length > 0 ? pages : [{ pageNumber: 1, text: rawText }],
     pageCount: pages.length || 1,
     totalCharacters: totalChars,
@@ -275,6 +310,7 @@ async function parseTXT(buffer: Buffer): Promise<ParsedDocumentResult> {
 
   const totalChars = rawText.length;
   return {
+    sourceType: 'txt',
     pages: pages.length > 0 ? pages : [{ pageNumber: 1, text: rawText }],
     pageCount: pages.length || 1,
     totalCharacters: totalChars,

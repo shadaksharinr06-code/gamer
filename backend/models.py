@@ -22,6 +22,8 @@ class DocumentMetadata(BaseModel):
     name: str
     size: int
     type: str
+    source_type: Optional[str] = Field(None, alias="sourceType")
+    sheet_names: Optional[List[str]] = Field(None, alias="sheetNames")
     page_count: int = Field(..., alias="pageCount")
     chunk_count: int = Field(..., alias="chunkCount")
     uploaded_at: str = Field(..., alias="uploadedAt")
@@ -35,6 +37,9 @@ class ChunkItem(BaseModel):
     page_number: int = Field(..., alias="pageNumber")
     section_or_para: str = Field(..., alias="sectionOrPara")
     source_file: str = Field(..., alias="sourceFile")
+    source_type: Optional[str] = Field(None, alias="sourceType")
+    sheet_name: Optional[str] = Field(None, alias="sheetName")
+    row_range: Optional[str] = Field(None, alias="rowRange")
     score: Optional[float] = None
 
 class QueryRequest(BaseModel):

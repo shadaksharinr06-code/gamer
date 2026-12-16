@@ -247,7 +247,7 @@ export const DualResponseCard: React.FC<DualResponseCardProps> = ({
               <div className="mb-3 px-2.5 py-1.5 rounded-lg bg-purple-100/70 border border-purple-200 flex items-center gap-2">
                 <span className="w-2 h-2 rounded-full bg-purple-500 shrink-0" />
                 <span className="text-[11px] font-medium text-purple-800">
-                  Generated from AI world knowledge, not found directly in document.
+                  Supplemental AI insight (world knowledge), separate from raw document or spreadsheet data.
                 </span>
               </div>
 

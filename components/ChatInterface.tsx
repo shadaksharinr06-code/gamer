@@ -83,6 +83,9 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
           provider: provider,
           chunks: document.chunks || undefined,
           filename: document.name || undefined,
+          sourceType: document.sourceType || undefined,
+          sheetNames: document.sheetNames || undefined,
+          tabularSheets: document.tabularSheets || undefined,
         }),
       });
 
@@ -131,11 +134,18 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
     }
   };
 
-  const suggestedQueries = [
-    'What is the core objective or summary of this document?',
-    'What key methodologies, requirements, or guidelines are described?',
-    'Are there any notable risks, limitations, or future steps mentioned?',
-  ];
+  const suggestedQueries =
+    document?.sourceType === 'excel'
+      ? [
+          'Summarize the sheets, columns, and key totals in this spreadsheet.',
+          'What are the highest and lowest values across the numeric columns?',
+          'Break down the total metrics by category or group.',
+        ]
+      : [
+          'What is the core objective or summary of this document?',
+          'What key methodologies, requirements, or guidelines are described?',
+          'Are there any notable risks, limitations, or future steps mentioned?',
+        ];
 
   const getEngineBadgeLabel = () => {
     if (apiKey && provider === 'openai') return 'OpenAI GPT-4o';

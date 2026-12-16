@@ -47,10 +47,10 @@ async def upload_document(
         raise HTTPException(status_code=400, detail="No file selected.")
 
     ext = file.filename.split(".")[-1].lower()
-    if ext not in ["pdf", "docx", "txt"]:
+    if ext not in ["pdf", "docx", "txt", "xlsx", "xls", "csv"]:
         raise HTTPException(
             status_code=400,
-            detail=f"Unsupported file format .{ext}. Please upload a PDF, DOCX, or TXT file."
+            detail=f"Unsupported file format .{ext}. Please upload a PDF, Excel (.xlsx, .xls, .csv), DOCX, or TXT file."
         )
 
     file_bytes = await file.read()

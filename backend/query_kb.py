@@ -55,9 +55,14 @@ def query_knowledge_base(question: str):
     context_chunks = []
     for idx, doc in enumerate(docs):
         src = os.path.basename(doc.metadata.get("source", "Document"))
-        page = doc.metadata.get("page", 0) + 1
+        source_type = doc.metadata.get("source_type", "pdf")
+        if source_type == "excel" and doc.metadata.get("sheet_name"):
+            loc = f"File: {src}, Sheet: {doc.metadata.get('sheet_name')}, {doc.metadata.get('row_range', 'Rows')}"
+        else:
+            page = doc.metadata.get("page", 0) + 1
+            loc = f"Document: {src}, Page {page}"
         context_chunks.append(
-            f"--- CHUNK {idx + 1} [Document: {src}, Page {page}] ---\n{doc.page_content}\n"
+            f"--- CHUNK {idx + 1} [{loc}] ---\n{doc.page_content}\n"
         )
     formatted_context = "\n".join(context_chunks)
 

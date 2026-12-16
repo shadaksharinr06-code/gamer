@@ -1,15 +1,47 @@
+export type SourceType = 'pdf' | 'docx' | 'txt' | 'excel';
+
+export interface TabularRow {
+  rowNumber: number;
+  values: Record<string, string | number | null>;
+}
+
+export interface SheetColumnStats {
+  column: string;
+  nonEmptyCount: number;
+  numericCount: number;
+  sum?: number;
+  min?: number;
+  max?: number;
+  avg?: number;
+  minRow?: number;
+  maxRow?: number;
+}
+
+export interface TabularSheet {
+  sheetName: string;
+  sheetIndex: number;
+  headers: string[];
+  rows: TabularRow[];
+  totalRows: number;
+  columnStats?: SheetColumnStats[];
+  truncated?: boolean;
+}
+
 export interface DocumentMetadata {
   id: string;
   name: string;
   size: number;
   type: string;
+  sourceType?: SourceType;
   pageCount: number;
+  sheetNames?: string[];
   chunkCount: number;
   uploadedAt: string;
   isScannedWarning?: boolean;
   status: 'idle' | 'uploading' | 'extracting' | 'embedding' | 'ready' | 'error';
   errorMessage?: string;
   chunks?: DocumentChunk[];
+  tabularSheets?: TabularSheet[];
 }
 
 export interface DocumentChunk {
@@ -18,6 +50,11 @@ export interface DocumentChunk {
   pageNumber: number;
   sectionOrPara: string;
   sourceFile: string;
+  sourceType?: SourceType;
+  sheetName?: string;
+  rowRange?: string;
+  rowStart?: number;
+  rowEnd?: number;
   embedding?: number[];
   score?: number;
 }

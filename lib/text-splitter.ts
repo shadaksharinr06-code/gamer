@@ -1,4 +1,5 @@
-import { DocumentChunk } from './types';
+import { DocumentChunk, SourceType } from './types';
+import type { ParsedDocumentResult } from './document-parser';
 
 export interface SplitOptions {
   chunkSize?: number;
@@ -82,9 +83,20 @@ export class RecursiveTextSplitter {
     return finalChunks;
   }
 
+  public createChunksFromParsedResult(
+    parsed: ParsedDocumentResult,
+    filename: string
+  ): DocumentChunk[] {
+    if (parsed.prechunkedChunks && parsed.prechunkedChunks.length > 0) {
+      return parsed.prechunkedChunks;
+    }
+    return this.createChunksFromPages(parsed.pages, filename, parsed.sourceType);
+  }
+
   public createChunksFromPages(
     pages: { pageNumber: number; text: string; sectionName?: string }[],
-    filename: string
+    filename: string,
+    sourceType: SourceType = 'pdf'
   ): DocumentChunk[] {
     const chunks: DocumentChunk[] = [];
     let chunkCounter = 1;
@@ -107,6 +119,7 @@ export class RecursiveTextSplitter {
             pageNumber: page.pageNumber,
             sectionOrPara: page.sectionName || `Para ${paraCounter++}`,
             sourceFile: filename,
+            sourceType,
           });
         } else {
           const subPieces = this.splitText(trimmedPara);
@@ -117,6 +130,7 @@ export class RecursiveTextSplitter {
               pageNumber: page.pageNumber,
               sectionOrPara: `${page.sectionName || `Para ${paraCounter}`} (Part ${sIdx + 1})`,
               sourceFile: filename,
+              sourceType,
             });
           }
           paraCounter++;
