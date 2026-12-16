@@ -205,11 +205,28 @@ export class VectorStore {
       embeddings = await this.generateOpenAIEmbeddings(texts, options.apiKey);
     }
 
-    const enrichedChunks: DocumentChunk[] = chunks.map((c, i) => ({
-      ...c,
-      sourceType: c.sourceType || metadata.sourceType,
-      embedding: embeddings ? embeddings[i] : undefined,
-    }));
+    const enrichedChunks: DocumentChunk[] = chunks.map((c, i) => {
+      const resolvedSourceType = c.sourceType || metadata.sourceType;
+      const resolvedFileType =
+        c.fileType ||
+        metadata.filename.split('.').pop()?.toLowerCase() ||
+        resolvedSourceType ||
+        'pdf';
+      const chunkIdx = c.chunkIndex ?? i;
+      return {
+        ...c,
+        sourceType: resolvedSourceType,
+        fileType: resolvedFileType,
+        chunkIndex: chunkIdx,
+        metadata: c.metadata || {
+          source_file: c.sourceFile || metadata.filename,
+          file_type: resolvedFileType,
+          page_or_sheet: c.sheetName || c.pageNumber,
+          chunk_index: chunkIdx,
+        },
+        embedding: embeddings ? embeddings[i] : undefined,
+      };
+    });
 
     const sessionObj: SessionData = {
       chunks: enrichedChunks,

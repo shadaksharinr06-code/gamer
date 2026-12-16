@@ -33,6 +33,9 @@ export const DualResponseCard: React.FC<DualResponseCardProps> = ({
 
   const answerLower = response.document_grounded_answer.toLowerCase();
   const isNotFound =
+    response.found_in_file === false ||
+    answerLower.includes('do not contain this information') ||
+    answerLower.includes('does not contain this information') ||
     answerLower.includes('i cannot find this information in the provided documents') ||
     answerLower.includes('this specific information was not found in the uploaded document');
 
@@ -96,7 +99,7 @@ export const DualResponseCard: React.FC<DualResponseCardProps> = ({
             }`}
           >
             <FileText className="w-4 h-4 text-blue-600" />
-            <span>From Your Document</span>
+            <span>From Your File(s)</span>
             {response.citations.length > 0 && (
               <span className="px-1.5 py-0.2 bg-blue-100 text-blue-800 rounded text-[10px]">
                 {response.citations.length} citations
@@ -112,9 +115,9 @@ export const DualResponseCard: React.FC<DualResponseCardProps> = ({
             }`}
           >
             <Globe2 className="w-4 h-4 text-purple-600" />
-            <span>Supplemental Insights</span>
+            <span>{isNotFound ? 'AI Information' : 'AI Explanation'}</span>
             <span className="px-1.5 py-0.2 bg-purple-100 text-purple-800 rounded text-[10px]">
-              World AI
+              {isNotFound ? 'General AI' : 'Understand File'}
             </span>
           </button>
         </div>
@@ -134,7 +137,7 @@ export const DualResponseCard: React.FC<DualResponseCardProps> = ({
                   </div>
                   <div>
                     <h4 className="text-xs font-bold uppercase tracking-wider text-blue-900">
-                      From Your Document
+                      From Your File(s)
                     </h4>
                     <span className="text-[11px] text-slate-500">
                       100% Grounded in uploaded context
@@ -173,10 +176,10 @@ export const DualResponseCard: React.FC<DualResponseCardProps> = ({
                   <AlertCircle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
                   <div>
                     <p className="text-xs font-semibold text-amber-900">
-                      Information Not in Document
+                      Not Found in Uploaded File(s)
                     </p>
                     <p className="text-xs text-amber-800 mt-0.5">
-                      This specific information was not found in the uploaded document. Check the Supplemental Insights column for general domain knowledge.
+                      The uploaded file(s) do not contain this content. See the AI Information section for an answer from general AI knowledge.
                     </p>
                   </div>
                 </div>
@@ -222,10 +225,12 @@ export const DualResponseCard: React.FC<DualResponseCardProps> = ({
                   </div>
                   <div>
                     <h4 className="text-xs font-bold uppercase tracking-wider text-purple-900">
-                      Supplemental Insights
+                      {isNotFound ? 'AI Information' : 'AI Explanation (To Understand This)'}
                     </h4>
                     <span className="text-[11px] text-purple-600/80">
-                      Broader background & world context
+                      {isNotFound
+                        ? 'General AI answer (outside uploaded file)'
+                        : 'Concept & context breakdown for file findings'}
                     </span>
                   </div>
                 </div>
@@ -247,7 +252,9 @@ export const DualResponseCard: React.FC<DualResponseCardProps> = ({
               <div className="mb-3 px-2.5 py-1.5 rounded-lg bg-purple-100/70 border border-purple-200 flex items-center gap-2">
                 <span className="w-2 h-2 rounded-full bg-purple-500 shrink-0" />
                 <span className="text-[11px] font-medium text-purple-800">
-                  Supplemental AI insight (world knowledge), separate from raw document or spreadsheet data.
+                  {isNotFound
+                    ? 'General AI knowledge — the uploaded file(s) do not contain this content.'
+                    : 'AI explanation to help you understand the terms and context in your file.'}
                 </span>
               </div>
 

@@ -87,17 +87,33 @@ export class RecursiveTextSplitter {
     parsed: ParsedDocumentResult,
     filename: string
   ): DocumentChunk[] {
-    if (parsed.prechunkedChunks && parsed.prechunkedChunks.length > 0) {
-      return parsed.prechunkedChunks;
-    }
-    return this.createChunksFromPages(parsed.pages, filename, parsed.sourceType);
+    const fileType = parsed.fileType || parsed.sourceType || 'pdf';
+    const rawChunks =
+      parsed.prechunkedChunks && parsed.prechunkedChunks.length > 0
+        ? parsed.prechunkedChunks
+        : this.createChunksFromPages(parsed.pages, filename, parsed.sourceType, fileType);
+
+    return rawChunks.map((chk, idx) => ({
+      ...chk,
+      sourceType: chk.sourceType || parsed.sourceType,
+      fileType: chk.fileType || fileType,
+      chunkIndex: idx,
+      metadata: chk.metadata || {
+        source_file: chk.sourceFile,
+        file_type: chk.fileType || fileType,
+        page_or_sheet: chk.sheetName || chk.pageNumber,
+        chunk_index: idx,
+      },
+    }));
   }
 
   public createChunksFromPages(
     pages: { pageNumber: number; text: string; sectionName?: string }[],
     filename: string,
-    sourceType: SourceType = 'pdf'
+    sourceType: SourceType = 'pdf',
+    fileType?: string
   ): DocumentChunk[] {
+    const resolvedFileType = fileType || sourceType;
     const chunks: DocumentChunk[] = [];
     let chunkCounter = 1;
 
@@ -113,6 +129,7 @@ export class RecursiveTextSplitter {
         if (!trimmedPara) continue;
 
         if (trimmedPara.length <= this.chunkSize) {
+          const idx = chunkCounter - 1;
           chunks.push({
             id: `chk_${chunkCounter++}`,
             text: trimmedPara,
@@ -120,10 +137,19 @@ export class RecursiveTextSplitter {
             sectionOrPara: page.sectionName || `Para ${paraCounter++}`,
             sourceFile: filename,
             sourceType,
+            fileType: resolvedFileType,
+            chunkIndex: idx,
+            metadata: {
+              source_file: filename,
+              file_type: resolvedFileType,
+              page_or_sheet: page.pageNumber,
+              chunk_index: idx,
+            },
           });
         } else {
           const subPieces = this.splitText(trimmedPara);
           for (let sIdx = 0; sIdx < subPieces.length; sIdx++) {
+            const idx = chunkCounter - 1;
             chunks.push({
               id: `chk_${chunkCounter++}`,
               text: subPieces[sIdx],
@@ -131,6 +157,14 @@ export class RecursiveTextSplitter {
               sectionOrPara: `${page.sectionName || `Para ${paraCounter}`} (Part ${sIdx + 1})`,
               sourceFile: filename,
               sourceType,
+              fileType: resolvedFileType,
+              chunkIndex: idx,
+              metadata: {
+                source_file: filename,
+                file_type: resolvedFileType,
+                page_or_sheet: page.pageNumber,
+                chunk_index: idx,
+              },
             });
           }
           paraCounter++;

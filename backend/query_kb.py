@@ -13,29 +13,25 @@ def initialize_retriever(persist_directory=DB_DIR, k=4):
     retriever = vectorstore.as_retriever(search_kwargs={"k": k})
     return retriever
 
-# 2. Strict Prompt Template with Dual Response Format
-PROMPT_TEMPLATE = """You are a precise Document Q&A Assistant. For "document_grounded_answer", answer the user's question using ONLY the provided context below.
-- If the answer is not explicitly contained in the context, reply: "I cannot find this information in the provided documents."
-- Do not make assumptions or bring in outside knowledge.
-- Cite the document name or section if available.
-
-Your response MUST be a valid JSON object matching this schema:
+# 2. Conditional Prompt Template with Dual Response Format
+PROMPT_TEMPLATE = """You are a precise Multi-Format Document & Spreadsheet Q&A Assistant.
+Evaluate whether the answer is in the Context below and return a valid JSON object matching this schema:
 {{
+  "found_in_file": true,
   "document_grounded_answer": "...",
   "citations": ["Document: <filename>, Page X"],
   "supplemental_knowledge_answer": "..."
 }}
 
+Rules:
+- If FOUND in Context: start "document_grounded_answer" with "From Your File(s):" (exact facts/values + citations) and start "supplemental_knowledge_answer" with "AI Explanation (To Understand This):" explaining the terms/logic so the user understands easily.
+- If NOT FOUND (empty or unrelated Context): set "found_in_file": false, set "document_grounded_answer" to "The uploaded file(s) do not contain this information.", set "citations": [], and start "supplemental_knowledge_answer" with "AI Information:" answering from general AI knowledge.
+
 Context:
 {context}
 
 Question:
-{question}
-
-Instructions:
-1. "document_grounded_answer": Answer using ONLY the provided context above (or reply "I cannot find this information in the provided documents.").
-2. "citations": Array of citation tags for the chunks used.
-3. "supplemental_knowledge_answer": Broader context, industry standards, or world knowledge outside the document."""
+{question}"""
 
 def query_knowledge_base(question: str):
     if not os.path.exists(DB_DIR):
@@ -46,14 +42,9 @@ def query_knowledge_base(question: str):
     retriever = initialize_retriever(persist_directory=DB_DIR, k=4)
     docs = retriever.invoke(question)
 
-    if not docs:
-        print("\n[FROM YOUR DOCUMENT]")
-        print("I cannot find this information in the provided documents.")
-        return
-
-    # Format retrieved document context
+    # Format retrieved document context (never hard-return on empty; pass to LLM)
     context_chunks = []
-    for idx, doc in enumerate(docs):
+    for idx, doc in enumerate(docs or []):
         src = os.path.basename(doc.metadata.get("source", "Document"))
         source_type = doc.metadata.get("source_type", "pdf")
         if source_type == "excel" and doc.metadata.get("sheet_name"):
@@ -64,7 +55,7 @@ def query_knowledge_base(question: str):
         context_chunks.append(
             f"--- CHUNK {idx + 1} [{loc}] ---\n{doc.page_content}\n"
         )
-    formatted_context = "\n".join(context_chunks)
+    formatted_context = "\n".join(context_chunks) if context_chunks else "NO MATCHING CONTEXT CHUNKS RETRIEVED."
 
     # Build prompt
     prompt = PROMPT_TEMPLATE.format(context=formatted_context, question=question)

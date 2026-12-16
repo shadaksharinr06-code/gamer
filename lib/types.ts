@@ -1,4 +1,11 @@
-export type SourceType = 'pdf' | 'docx' | 'txt' | 'excel';
+export type SourceType = 'pdf' | 'doc' | 'docx' | 'txt' | 'excel';
+
+export interface ChunkMetadata {
+  source_file: string;
+  file_type: string;
+  page_or_sheet: string | number;
+  chunk_index: number;
+}
 
 export interface TabularRow {
   rowNumber: number;
@@ -51,15 +58,19 @@ export interface DocumentChunk {
   sectionOrPara: string;
   sourceFile: string;
   sourceType?: SourceType;
+  fileType?: string;
   sheetName?: string;
   rowRange?: string;
   rowStart?: number;
   rowEnd?: number;
+  chunkIndex?: number;
+  metadata?: ChunkMetadata;
   embedding?: number[];
   score?: number;
 }
 
 export interface DualRAGResponse {
+  found_in_file?: boolean;
   document_grounded_answer: string;
   citations: string[];
   supplemental_knowledge_answer: string;

@@ -68,9 +68,9 @@ export const DocumentUpload: React.FC<DocumentUploadProps> = ({
 
     // Validate extension
     const ext = file.name.split('.').pop()?.toLowerCase();
-    if (!['pdf', 'docx', 'txt', 'xlsx', 'xls', 'csv'].includes(ext || '')) {
+    if (!['pdf', 'doc', 'docx', 'txt', 'xlsx', 'xls', 'csv'].includes(ext || '')) {
       setErrorMessage(
-        'Unsupported file format. Please upload a PDF, Excel (.xlsx, .xls, .csv), DOCX, or TXT file.'
+        'Unsupported file format. Please upload a PDF, Word (.doc, .docx), Excel (.xlsx, .xls, .csv), or TXT file.'
       );
       return;
     }
@@ -154,7 +154,7 @@ export const DocumentUpload: React.FC<DocumentUploadProps> = ({
           <input
             ref={fileInputRef}
             type="file"
-            accept=".pdf,.docx,.txt,.xlsx,.xls,.csv,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv,text/plain"
+            accept=".pdf,.doc,.docx,.txt,.xlsx,.xls,.csv,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv,text/plain"
             onChange={handleFileSelect}
             className="hidden"
           />
@@ -180,7 +180,7 @@ export const DocumentUpload: React.FC<DocumentUploadProps> = ({
                 Drag & drop your document or spreadsheet here
               </h3>
               <p className="text-xs text-slate-500 mb-3">
-                Supports <span className="font-medium text-slate-700">PDF, Excel (.xlsx, .xls, .csv), DOCX, TXT</span> up to 25MB
+                Supports <span className="font-medium text-slate-700">PDF, DOC/DOCX, Excel (.xlsx, .xls, .csv), TXT</span> up to 25MB
               </p>
               <span className="px-3.5 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 rounded-lg hover:bg-blue-100 transition-colors">
                 Browse Files

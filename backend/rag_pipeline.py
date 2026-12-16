@@ -33,28 +33,29 @@ except Exception:
 from openai import OpenAI
 from models import DualRAGResponse, ChunkItem, DocumentMetadata
 
-SYSTEM_PROMPT = """You are a precise Document & Spreadsheet Q&A Assistant. For "document_grounded_answer", answer the user's question using ONLY the provided context and verified tabular computations below.
-- If the answer is not explicitly contained in the context, reply: "I cannot find this information in the provided documents."
-- Do not make assumptions or bring in outside knowledge into "document_grounded_answer".
-- For spreadsheets (.xlsx/.xls/.csv), report exact values and cite the file name, sheet name, and row reference (e.g., "File: report.xlsx, Sheet: Sales, Row 5").
+SYSTEM_PROMPT = """You are an intelligent Multi-Format Document & Spreadsheet Q&A Assistant (.pdf, .doc, .docx, .xlsx, .xls, .csv, .txt).
 
-Your response MUST be a valid JSON object matching this schema:
+Your response MUST be a single, valid JSON object matching this schema:
 {
+  "found_in_file": true,
   "document_grounded_answer": "...",
-  "citations": ["File: <filename>, Sheet: <sheet>, Row X"],
+  "citations": ["Document: <filename>, Page X"],
   "supplemental_knowledge_answer": "..."
 }
 
-CRITICAL RULES FOR "document_grounded_answer" AND "citations":
-1. CONTEXT-ONLY: Answer using ONLY the provided context chunks and verified tabular computations.
-2. UNANSWERABLE FALLBACK: If the answer is not explicitly contained in the context, reply EXACTLY:
-   "I cannot find this information in the provided documents."
-   When this happens, set "citations": [] (empty array).
-3. CITATIONS: Cite file name, page/section (for PDFs) or sheet/row reference (for Excel/CSV).
+CONDITIONAL RESPONSE BEHAVIOR (FOLLOW STRICTLY):
+CASE 1 — When the answer IS found in the provided context or verified tabular computations:
+- Set "found_in_file": true.
+- "document_grounded_answer": Start with "From Your File(s):" with exact facts/values from context and citations (file, page/section or sheet/row).
+- "citations": Array of exact source citations.
+- "supplemental_knowledge_answer": Start with "AI Explanation (To Understand This):" explaining the concepts, terms, formulas, or context behind the file findings so the user understands easily.
 
-CRITICAL RULES FOR "supplemental_knowledge_answer":
-1. Supplemental AI Insight (Beyond Raw File Data): Provide broader context, industry benchmarks, explanations, or trends beyond the uploaded file.
-2. Clearly label this section as supplemental AI insight (e.g., "Supplemental AI Insight (beyond raw spreadsheet/document data): ...") rather than raw file facts."""
+CASE 2 — When the answer is NOT found in the provided context (or context is empty/unrelated):
+- Set "found_in_file": false.
+- "document_grounded_answer": Write ONE short line: "The uploaded file(s) do not contain this information."
+- "citations": [] (empty array).
+- "supplemental_knowledge_answer": Start with "AI Information:" answering the question directly using general AI knowledge.
+Never invent file facts or attribute general AI knowledge to the uploaded file(s)."""
 
 
 def _format_cell_val(val: Any) -> str:
@@ -330,12 +331,30 @@ class DocumentRAGPipeline:
         elif ext == "docx":
             self.source_type = "docx"
             doc = docx.Document(io.BytesIO(file_bytes))
-            full_text = "\n\n".join([p.text for p in doc.paragraphs if p.text.strip()])
-            paragraphs = full_text.split("\n\n")
+            blocks = [p.text.strip() for p in doc.paragraphs if p.text.strip()]
+            for t_idx, table in enumerate(doc.tables, start=1):
+                rows_text = []
+                raw_rows = [[cell.text.strip() for cell in row.cells] for row in table.rows]
+                if raw_rows:
+                    headers = raw_rows[0]
+                    use_headers = len(raw_rows) > 1 and len(headers) >= 2 and all(headers)
+                    if use_headers:
+                        for r_idx, row_vals in enumerate(raw_rows[1:], start=2):
+                            pairs = [f"{headers[i]}: {v}" for i, v in enumerate(row_vals) if v]
+                            if pairs:
+                                rows_text.append(f"Table {t_idx} | Row {r_idx} | " + " | ".join(pairs))
+                    else:
+                        for r_idx, row_vals in enumerate(raw_rows, start=1):
+                            if any(row_vals):
+                                rows_text.append(f"Table {t_idx} | Row {r_idx} | " + " | ".join(row_vals))
+                if rows_text:
+                    blocks.append("\n".join(rows_text))
+
+            full_text = "\n\n".join(blocks)
             curr_page = 1
             buffer = []
             curr_len = 0
-            for para in paragraphs:
+            for para in blocks:
                 if curr_len + len(para) > 2500 and buffer:
                     pages.append({"page_number": curr_page, "text": "\n\n".join(buffer)})
                     curr_page += 1
@@ -348,6 +367,42 @@ class DocumentRAGPipeline:
                 pages.append({"page_number": curr_page, "text": "\n\n".join(buffer)})
             total_pages = len(pages) or 1
             if len(full_text.strip()) < 30:
+                is_scanned_warning = True
+
+        elif ext == "doc":
+            self.source_type = "doc"
+            raw_text = ""
+            if file_bytes.startswith(b"PK\x03\x04"):
+                pages, total_pages, is_scanned_warning = self.parse_document(file_bytes, filename + "x")
+                self.source_type = "doc"
+                return pages, total_pages, is_scanned_warning
+            elif file_bytes.lstrip().startswith(b"{\\rtf"):
+                rtf = file_bytes.decode("utf-8", errors="ignore")
+                raw_text = re.sub(r"\\par[d]?", "\n\n", rtf)
+                raw_text = re.sub(r"\\tab", " | ", raw_text)
+                raw_text = re.sub(r"\\[a-z]+-?\d* ?", "", raw_text)
+                raw_text = re.sub(r"[{}]", "", raw_text).strip()
+            else:
+                raw_text = re.sub(r"[^\x20-\x7E\n\r\t]", " ", file_bytes.decode("latin-1", errors="ignore"))
+                raw_text = re.sub(r"[ \t]{2,}", " ", raw_text).strip()
+
+            sections = [s.strip() for s in re.split(r"\n\s*\n", raw_text) if s.strip()]
+            curr_page = 1
+            buffer = []
+            curr_len = 0
+            for sec in sections:
+                if curr_len + len(sec) > 2500 and buffer:
+                    pages.append({"page_number": curr_page, "text": "\n\n".join(buffer)})
+                    curr_page += 1
+                    buffer = [sec]
+                    curr_len = len(sec)
+                else:
+                    buffer.append(sec)
+                    curr_len += len(sec)
+            if buffer:
+                pages.append({"page_number": curr_page, "text": "\n\n".join(buffer)})
+            total_pages = len(pages) or 1
+            if len(raw_text.strip()) < 30:
                 is_scanned_warning = True
 
         elif ext == "txt":
@@ -419,6 +474,17 @@ class DocumentRAGPipeline:
         if not chunk_items:
             raise ValueError("No extractable text or spreadsheet data found in file.")
 
+        # Ensure consistent metadata { source_file, file_type, page_or_sheet, chunk_index }
+        for idx, chk in enumerate(chunk_items):
+            chk.file_type = chk.file_type or ext
+            chk.chunk_index = idx
+            chk.metadata = {
+                "source_file": chk.source_file,
+                "file_type": chk.file_type,
+                "page_or_sheet": chk.sheet_name or chk.page_number,
+                "chunk_index": idx,
+            }
+
         self.chunks = chunk_items
 
         if HAS_CHROMA_HF:
@@ -428,9 +494,13 @@ class DocumentRAGPipeline:
                 metadatas = [
                     {
                         "source": c.source_file,
+                        "source_file": c.source_file,
+                        "file_type": c.file_type or ext,
                         "source_type": c.source_type or self.source_type,
+                        "page_or_sheet": str(c.sheet_name or c.page_number),
                         "sheet_name": c.sheet_name or "",
                         "row_range": c.row_range or "",
+                        "chunk_index": c.chunk_index or 0,
                         "page": c.page_number - 1,
                         "section": c.section_or_para,
                         "id": c.id,
@@ -540,7 +610,7 @@ class DocumentRAGPipeline:
             )
             context_blocks.append(f"--- CONTEXT CHUNK {idx + 1} [{loc}] ---\n{chunk.text}\n")
 
-        context_str = "\n".join(context_blocks)
+        context_str = "\n".join(context_blocks) if context_blocks else "NO MATCHING CONTEXT CHUNKS RETRIEVED."
         if tabular_ctx:
             context_str = f"{tabular_ctx}\n\n{context_str}"
 
@@ -551,9 +621,9 @@ Question:
 {question}
 
 Instructions:
-Answer using ONLY the provided context above for "document_grounded_answer" (or reply "I cannot find this information in the provided documents.").
-Cite exact sheet/row references for spreadsheets or page/section references for documents.
-Provide extra AI insight in "supplemental_knowledge_answer", clearly labeled as supplemental AI insight rather than raw spreadsheet/document data."""
+Follow the conditional response rules:
+1. If FOUND in Context: start "document_grounded_answer" with "From Your File(s):" (exact facts & citations) and start "supplemental_knowledge_answer" with "AI Explanation (To Understand This):" explaining the terms/concepts so the user understands easily.
+2. If NOT FOUND (empty or unrelated Context): set "found_in_file": false, set "document_grounded_answer" to "The uploaded file(s) do not contain this information.", set "citations": [], and start "supplemental_knowledge_answer" with "AI Information:" answering from general AI knowledge."""
 
         if self.api_key and not self.api_key.startswith("sk-dummy"):
             client = OpenAI(api_key=self.api_key)
@@ -567,13 +637,15 @@ Provide extra AI insight in "supplemental_knowledge_answer", clearly labeled as 
                 temperature=0.1,
             )
             data = json.loads(completion.choices[0].message.content)
+            doc_ans = data.get("document_grounded_answer", "The uploaded file(s) do not contain this information.")
+            found = data.get("found_in_file")
+            if found is None:
+                found = "do not contain this information" not in doc_ans.lower()
             return (
                 DualRAGResponse(
-                    document_grounded_answer=data.get(
-                        "document_grounded_answer",
-                        "I cannot find this information in the provided documents.",
-                    ),
-                    citations=data.get("citations", []),
+                    found_in_file=bool(found),
+                    document_grounded_answer=doc_ans,
+                    citations=data.get("citations", []) if found else [],
                     supplemental_knowledge_answer=data.get(
                         "supplemental_knowledge_answer", ""
                     ),
@@ -585,11 +657,12 @@ Provide extra AI insight in "supplemental_knowledge_answer", clearly labeled as 
         if tabular_ctx:
             return (
                 DualRAGResponse(
-                    document_grounded_answer=f"Exact calculations from {doc_name}:\n\n{tabular_ctx}",
+                    found_in_file=True,
+                    document_grounded_answer=f"From Your File(s): Exact calculations from {doc_name}:\n\n{tabular_ctx}",
                     citations=[f"File: {doc_name}, Sheet: {s}" for s in self.tabular_store.keys()],
                     supplemental_knowledge_answer=(
-                        f"Supplemental AI Insight (beyond raw spreadsheet data): When reviewing '{question}', "
-                        "analysts typically benchmark these totals against historical periods and check variance drivers."
+                        f"AI Explanation (To Understand This): These values are aggregated directly across all populated "
+                        f"rows in '{doc_name}' for '{question}', helping highlight totals, averages, and extremes."
                     ),
                 ),
                 retrieved_chunks,
@@ -608,11 +681,12 @@ Provide extra AI insight in "supplemental_knowledge_answer", clearly labeled as 
             )
             return (
                 DualRAGResponse(
-                    document_grounded_answer=f"From {cite}:\n\n\"{top_chunk.text}\"",
+                    found_in_file=True,
+                    document_grounded_answer=f"From Your File(s): ({cite}):\n\n\"{top_chunk.text}\"",
                     citations=[cite],
                     supplemental_knowledge_answer=(
-                        f"Supplemental AI Insight (beyond the provided file): Context regarding '{question}' "
-                        "typically benefits from cross-checking definitions, trends, and operational benchmarks."
+                        f"AI Explanation (To Understand This): In simple terms, the excerpt above states the direct "
+                        f"facts recorded in '{doc_name}' regarding '{question}'."
                     ),
                 ),
                 retrieved_chunks,
@@ -620,11 +694,12 @@ Provide extra AI insight in "supplemental_knowledge_answer", clearly labeled as 
 
         return (
             DualRAGResponse(
-                document_grounded_answer="I cannot find this information in the provided documents.",
+                found_in_file=False,
+                document_grounded_answer="The uploaded file(s) do not contain this information.",
                 citations=[],
                 supplemental_knowledge_answer=(
-                    f"Supplemental AI Insight (beyond the provided file): While '{doc_name}' does not mention "
-                    f"'{question}', industry knowledge indicates this relates to broader domain standards."
+                    f"AI Information: While '{doc_name}' does not mention '{question}', general domain knowledge "
+                    "relates this topic to standard industry concepts outside the uploaded file."
                 ),
             ),
             retrieved_chunks,

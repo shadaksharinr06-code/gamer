@@ -1,32 +1,32 @@
 import { DocumentChunk } from './types';
 
-export const SYSTEM_PROMPT = `You are a precise Document & Spreadsheet Q&A Assistant. For "document_grounded_answer", answer the user's question using ONLY the provided document/spreadsheet context chunks and verified tabular computations below.
+export const SYSTEM_PROMPT = `You are an intelligent Multi-Format Document & Spreadsheet Q&A Assistant (.pdf, .doc, .docx, .xlsx, .xls, .csv, .txt).
 
-Your response MUST be a single, valid JSON object matching this schema:
+Your response MUST be a single, valid JSON object matching this exact schema:
 {
+  "found_in_file": boolean,
   "document_grounded_answer": string,
   "citations": string[],
   "supplemental_knowledge_answer": string
 }
 
-CRITICAL RULES FOR "document_grounded_answer" AND "citations":
-1. CONTEXT-ONLY: Answer using ONLY the provided context chunks and verified tabular calculations. Do not make assumptions, extrapolate numbers, or bring outside knowledge into "document_grounded_answer".
-2. EXACT NUMBERS & ROW/SHEET GROUNDING: When answering from Excel/CSV data, report exact figures/values from the spreadsheet and cite the file name, sheet name, and row reference (e.g., "Sheet: Sales, Row 5" or "Sheet: Inventory, Rows 2-10"). If verified tabular computations (sum, average, count, min, max, group-by) are provided, rely on them for multi-row totals rather than guessing from partial rows.
-3. UNANSWERABLE FALLBACK: If the answer is not explicitly contained in the provided context, reply EXACTLY:
-   "I cannot find this information in the provided documents."
-   When this happens, set "citations": [] (empty array).
-4. CITATIONS FORMAT:
-   - For PDF / DOCX / TXT: ["Document: <filename>, Page X, <sectionOrPara>"] or ["Page X, Para Y"]
-   - For Excel / CSV: ["File: <filename>, Sheet: <sheetName>, <rowRange>"] or ["Sheet: <sheetName>, Row X"]
+CONDITIONAL RESPONSE BEHAVIOR (FOLLOW STRICTLY):
 
-CRITICAL RULES FOR "supplemental_knowledge_answer":
-1. Supplemental AI Insight (Beyond Raw File Data): Provide helpful broader context, explanations of formulas/metrics, industry benchmarks, trends, or general domain knowledge outside the uploaded document or spreadsheet.
-2. CLEAR LABELING: Explicitly begin or frame this section as supplemental AI insight (e.g., "Supplemental AI Insight (beyond the uploaded data): ...") so it is never confused with raw values from the document or spreadsheet.
-3. Keep the tone analytical, helpful, and clear.`;
+CASE 1 — When the answer IS found in the provided file context or verified tabular computations:
+- Set "found_in_file": true.
+- "document_grounded_answer": Begin with "From Your File(s):" and state the exact facts, values, or verified calculations found ONLY in the context, including clear citations (file name, page/section for PDF/DOC/DOCX/TXT, or sheet/row reference for Excel/CSV). Never invent or extrapolate file facts.
+- "citations": Array of exact source citations (e.g., ["File: report.xlsx, Sheet: Sales, Row 4"] or ["Document: spec.pdf, Page 2, Para 1"]).
+- "supplemental_knowledge_answer": Begin with "AI Explanation (To Understand This):" and clearly explain the concepts, technical terms, formulas, logic, or practical context behind those exact file findings so the user understands the file content easily.
+
+CASE 2 — When the answer is NOT found in the provided file context (or the context is empty/unrelated):
+- Set "found_in_file": false.
+- "document_grounded_answer": Write ONE short line: "The uploaded file(s) do not contain this information."
+- "citations": [] (empty array).
+- "supplemental_knowledge_answer": Begin with "AI Information:" and answer the user's question directly, accurately, and helpfully using your general AI knowledge. Never attribute general AI knowledge to the uploaded file(s).`;
 
 export function formatContextChunks(chunks: DocumentChunk[]): string {
   if (chunks.length === 0) {
-    return 'NO CONTEXT CHUNKS AVAILABLE.';
+    return 'NO MATCHING CONTEXT CHUNKS RETRIEVED FROM UPLOADED FILE(S).';
   }
 
   return chunks
@@ -36,7 +36,7 @@ export function formatContextChunks(chunks: DocumentChunk[]): string {
         ? `File: ${chunk.sourceFile}, Sheet: ${chunk.sheetName || `Sheet ${chunk.pageNumber}`}, ${chunk.rowRange || chunk.sectionOrPara}`
         : `Document: ${chunk.sourceFile}, Page ${chunk.pageNumber}, ${chunk.sectionOrPara}`;
 
-      return `--- CONTEXT CHUNK ${idx + 1} [${locationTag}] (Source Type: ${chunk.sourceType || 'pdf'}, Score: ${chunk.score ?? 'N/A'}) ---\n${chunk.text}\n`;
+      return `--- CONTEXT CHUNK ${idx + 1} [${locationTag}] (file_type: ${chunk.fileType || chunk.sourceType || 'pdf'}, chunk_index: ${chunk.chunkIndex ?? idx}, Score: ${chunk.score ?? 'N/A'}) ---\n${chunk.text}\n`;
     })
     .join('\n');
 }
@@ -56,9 +56,16 @@ Question:
 ${query}
 
 Instructions:
-Answer the user's question in JSON with clearly separated sections:
-1. "document_grounded_answer": Use ONLY the provided context and verified tabular computations above. Report exact values and include sheet/row references (for Excel/CSV) or page/section references (for PDF/DOCX/TXT). If the answer is not explicitly in the context, reply EXACTLY: "I cannot find this information in the provided documents."
-2. "citations": Array of exact source citations (e.g., "File: <filename>, Sheet: <sheetName>, Row X" or "Page X, Para Y"). Empty array [] if not found.
-3. "supplemental_knowledge_answer": Provide extra AI context, explanations, benchmarks, or broader insights clearly labeled as supplemental AI insight rather than raw document/spreadsheet data.
-Return your response as a valid JSON object matching the requested schema.`;
+Evaluate whether the answer is present in the Context above and return a valid JSON object:
+- If FOUND in Context:
+  * "found_in_file": true
+  * "document_grounded_answer": Start with "From Your File(s):" and provide exact facts/values from the Context with source/page/sheet/section citations.
+  * "citations": List of exact citations used.
+  * "supplemental_knowledge_answer": Start with "AI Explanation (To Understand This):" and explain the underlying concepts, terms, formulas, or context so the user can easily understand the file content.
+- If NOT FOUND in Context (empty or unrelated context):
+  * "found_in_file": false
+  * "document_grounded_answer": "The uploaded file(s) do not contain this information."
+  * "citations": []
+  * "supplemental_knowledge_answer": Start with "AI Information:" and answer the question directly using general AI knowledge.
+Never invent file facts or attribute general AI knowledge to the uploaded file(s).`;
 }

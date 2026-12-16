@@ -17,32 +17,63 @@ function formatChunkCitation(chunk: DocumentChunk): string {
     const rowLabel = chunk.rowRange || chunk.sectionOrPara;
     return `File: ${chunk.sourceFile}, Sheet: ${sheetLabel}, ${rowLabel}`;
   }
-  return `Page ${chunk.pageNumber}, ${chunk.sectionOrPara}`;
+  return `Document: ${chunk.sourceFile}, Page ${chunk.pageNumber}, ${chunk.sectionOrPara}`;
 }
 
-function buildSupplementalOfflineInsight(
+function buildAiExplanationToUnderstand(
   query: string,
-  filename: string,
-  isSpreadsheet: boolean,
-  foundInDoc: boolean
+  groundedEvidence: string,
+  isSpreadsheet: boolean
 ): string {
-  if (isSpreadsheet) {
-    if (!foundInDoc) {
-      return `Supplemental AI Insight (beyond raw spreadsheet data): "${filename}" does not contain records directly matching "${query}". From a general analytics and operations perspective, answering questions like this typically involves cross-referencing additional business tables, verifying standardized KPI definitions, and tracking variance across reporting periods.`;
-    }
-    return `Supplemental AI Insight (beyond raw spreadsheet data): When interpreting spreadsheet metrics related to "${query}", analysts typically compare period-over-period growth rates, monitor outliers or margin concentration across categories, and validate data completeness (such as merged cells, missing entries, or unit consistency) before making operational decisions.`;
+  const lower = `${query} ${groundedEvidence}`.toLowerCase();
+  const hints: string[] = [];
+
+  if (/\b(sum|total)\b/.test(lower)) {
+    hints.push('The reported total aggregates all matching non-empty numeric entries across the cited rows rather than sampling only a subset.');
+  }
+  if (/\b(average|avg|mean)\b/.test(lower)) {
+    hints.push('The average (arithmetic mean) equals the sum divided by the count of populated numeric records, which can shift if outliers are present.');
+  }
+  if (/\b(min|minimum|max|maximum|highest|lowest|range)\b/.test(lower)) {
+    hints.push('Minimum and maximum bounds highlight extreme values (outliers or peak performers) in the dataset so you can spot variance quickly.');
+  }
+  if (/\b(table|row|sheet|column|revenue|margin|budget|stock|price|cost|salary|headcount)\b/.test(lower)) {
+    hints.push('Each row pairs column headers with cell values so numeric KPIs remain tied to their category, date, or organizational unit.');
+  }
+  if (/\b(uptime|sla|latency|architecture|api|model|embedding|rag|compliance|risk)\b/.test(lower)) {
+    hints.push('Technical and operational thresholds in documents typically define measurable service targets, system constraints, or governance guardrails.');
   }
 
-  if (!foundInDoc) {
-    return `Supplemental AI Insight (beyond the provided document): "${filename}" does not appear to reference "${query}". From a general industry perspective, topics relating to "${query}" involve standardized conventions, core operational frameworks, and risk-management principles across modern enterprise environments.`;
-  }
+  const contextLead = isSpreadsheet
+    ? 'AI Explanation (To Understand This): In simple terms, these figures come directly from matching rows and columns in your uploaded spreadsheet.'
+    : 'AI Explanation (To Understand This): In simple terms, the excerpt above states the direct terms, rules, or findings recorded in your uploaded file.';
 
-  return `Supplemental AI Insight (beyond the provided document): Regarding "${query}", industry practice typically pairs documented findings with standardized governance controls, scalability reviews, and cross-functional validation against stakeholder requirements.`;
+  const details =
+    hints.length > 0
+      ? hints.slice(0, 2).join(' ')
+      : `Practically, the concepts referenced for "${query}" connect how your file defines these facts to real-world execution, validation, and decision-making.`;
+
+  return `${contextLead} ${details}`;
+}
+
+function buildGeneralAiInformation(query: string, filename: string): string {
+  return `AI Information: While "${filename}" does not mention "${query}", here is general background: "${query}" refers to concepts outside the uploaded file's scope. In general practice, evaluating a question like this involves checking standard domain definitions, relevant benchmarks, and authoritative external references. (Configure an OpenAI or Gemini API key in LLM Settings for full generative AI answers to open-ended external questions.)`;
+}
+
+function isNotFoundText(text: string): boolean {
+  const lower = text.toLowerCase();
+  return (
+    lower.includes('do not contain this information') ||
+    lower.includes('does not contain this information') ||
+    lower.includes('cannot find this information in the provided documents')
+  );
 }
 
 /**
  * Built-in extractive & analytical QA engine used when no external LLM API key is configured.
- * Synthesizes grounded facts (including exact tabular aggregations) with zero hallucination.
+ * Follows the exact two conditional behaviors:
+ * 1. Found in file(s): "From Your File(s):" + citations AND "AI Explanation (To Understand This):".
+ * 2. Not found in file(s): short missing-file notice AND "AI Information:".
  */
 export function synthesizeOfflineAnswer(
   query: string,
@@ -60,13 +91,19 @@ export function synthesizeOfflineAnswer(
     tabularAnalysis?.hasExactComputation &&
     tabularAnalysis.offlineGroundedAnswer
   ) {
+    const cleanBody = tabularAnalysis.offlineGroundedAnswer.replace(
+      /^Exact findings & calculations from /i,
+      'From Your File(s): Exact findings & calculations from '
+    );
     return {
-      document_grounded_answer: tabularAnalysis.offlineGroundedAnswer,
+      found_in_file: true,
+      document_grounded_answer: cleanBody.startsWith('From Your File(s):')
+        ? cleanBody
+        : `From Your File(s): ${cleanBody}`,
       citations: tabularAnalysis.offlineCitations || [],
-      supplemental_knowledge_answer: buildSupplementalOfflineInsight(
+      supplemental_knowledge_answer: buildAiExplanationToUnderstand(
         query,
-        filename,
-        true,
+        cleanBody,
         true
       ),
     };
@@ -74,15 +111,11 @@ export function synthesizeOfflineAnswer(
 
   if (chunks.length === 0) {
     return {
+      found_in_file: false,
       document_grounded_answer:
-        'I cannot find this information in the provided documents.',
+        'The uploaded file(s) do not contain this information.',
       citations: [],
-      supplemental_knowledge_answer: buildSupplementalOfflineInsight(
-        query,
-        filename,
-        isSpreadsheet,
-        false
-      ),
+      supplemental_knowledge_answer: buildGeneralAiInformation(query, filename),
     };
   }
 
@@ -104,8 +137,7 @@ export function synthesizeOfflineAnswer(
       .split(/(?<=[.?!])\s+(?=[A-Z0-9])|\n+/)
       .map((s) => s.trim())
       .filter((s) => {
-        if (s.length <= 12) return false;
-        // Skip boilerplate column-list prefix lines on grouped Excel chunks
+        if (s.length <= 10) return false;
         if (/^Sheet:\s+[^|]+\|\s*Columns:/i.test(s)) return false;
         return true;
       });
@@ -122,7 +154,6 @@ export function synthesizeOfflineAnswer(
 
       if (matchCount > 0) {
         const density = matchCount / Math.max(1, queryTerms.length);
-        // Refine row-level citation if the matched line starts with "Sheet: X | Row Y"
         let specificCitation = chunkCitation;
         const rowMatch = sent.match(/^Sheet:\s*([^|]+)\|\s*(Row\s+\d+)\s*\|/i);
         if (rowMatch) {
@@ -142,31 +173,28 @@ export function synthesizeOfflineAnswer(
   const topSentences = candidateSentences.slice(0, 5);
 
   if (topSentences.length === 0 || (topSentences[0]?.score || 0) < 0.1) {
-    if (chunks[0] && (chunks[0].score || 0) > 0.3) {
+    if (chunks[0] && (chunks[0].score || 0) > 0.35) {
       const bestChunk = chunks[0];
       const citation = formatChunkCitation(bestChunk);
+      const grounded = `From Your File(s): According to ${filename} (${citation}):\n\n"${bestChunk.text}"`;
       return {
-        document_grounded_answer: `According to ${filename} (${citation}):\n\n"${bestChunk.text}"`,
+        found_in_file: true,
+        document_grounded_answer: grounded,
         citations: [citation],
-        supplemental_knowledge_answer: buildSupplementalOfflineInsight(
+        supplemental_knowledge_answer: buildAiExplanationToUnderstand(
           query,
-          filename,
-          isSpreadsheet,
-          true
+          bestChunk.text,
+          isSpreadsheet
         ),
       };
     }
 
     return {
+      found_in_file: false,
       document_grounded_answer:
-        'I cannot find this information in the provided documents.',
+        'The uploaded file(s) do not contain this information.',
       citations: [],
-      supplemental_knowledge_answer: buildSupplementalOfflineInsight(
-        query,
-        filename,
-        isSpreadsheet,
-        false
-      ),
+      supplemental_knowledge_answer: buildGeneralAiInformation(query, filename),
     };
   }
 
@@ -183,16 +211,16 @@ export function synthesizeOfflineAnswer(
   }
 
   const citations = Array.from(citationsSet);
-  const groundedAnswer = `Direct findings extracted from ${filename}:\n\n${assembledPoints.join('\n\n')}`;
+  const groundedAnswer = `From Your File(s): Direct findings from ${filename}:\n\n${assembledPoints.join('\n\n')}`;
 
   return {
+    found_in_file: true,
     document_grounded_answer: groundedAnswer,
     citations,
-    supplemental_knowledge_answer: buildSupplementalOfflineInsight(
+    supplemental_knowledge_answer: buildAiExplanationToUnderstand(
       query,
-      filename,
-      isSpreadsheet,
-      true
+      groundedAnswer,
+      isSpreadsheet
     ),
   };
 }
@@ -207,6 +235,31 @@ export interface ExecuteQueryParams {
   sourceType?: SourceType;
   sheetNames?: string[];
   tabularSheets?: TabularSheet[];
+}
+
+function normalizeLLMResponse(parsed: any): DualRAGResponse {
+  const docAns =
+    typeof parsed?.document_grounded_answer === 'string' &&
+    parsed.document_grounded_answer.trim().length > 0
+      ? parsed.document_grounded_answer.trim()
+      : 'The uploaded file(s) do not contain this information.';
+  const foundInFile =
+    typeof parsed?.found_in_file === 'boolean'
+      ? parsed.found_in_file
+      : !isNotFoundText(docAns);
+
+  return {
+    found_in_file: foundInFile,
+    document_grounded_answer: docAns,
+    citations: foundInFile && Array.isArray(parsed?.citations) ? parsed.citations : [],
+    supplemental_knowledge_answer:
+      typeof parsed?.supplemental_knowledge_answer === 'string' &&
+      parsed.supplemental_knowledge_answer.trim().length > 0
+        ? parsed.supplemental_knowledge_answer.trim()
+        : foundInFile
+          ? 'AI Explanation (To Understand This): Review the cited section above for exact values and definitions.'
+          : 'AI Information: Please check external documentation or provide additional context.',
+  };
 }
 
 export async function executeDualRagQuery(params: ExecuteQueryParams): Promise<{
@@ -228,7 +281,6 @@ export async function executeDualRagQuery(params: ExecuteQueryParams): Promise<{
   const trimmedQuery = query.trim();
   let session = vectorStore.getSession(sessionId);
 
-  // Rehydrate from client payload if serverless container cold-started
   if (
     (!session || session.chunks.length === 0) &&
     chunks &&
@@ -262,7 +314,7 @@ export async function executeDualRagQuery(params: ExecuteQueryParams): Promise<{
     session.metadata.filename
   );
 
-  // 2. Retrieve top-6 relevant chunks via Hybrid BM25 + Vector Search
+  // 2. Always run retrieval and pass chunks (even if empty or low relevance) to the LLM
   const vectorChunks = await vectorStore.similaritySearch(
     sessionId,
     trimmedQuery,
@@ -270,7 +322,6 @@ export async function executeDualRagQuery(params: ExecuteQueryParams): Promise<{
     apiKey
   );
 
-  // Prepend synthetic exact-computation chunks (if any) without exceeding clean inspector list
   const retrievedChunks =
     tabularAnalysis.syntheticChunks.length > 0
       ? [...tabularAnalysis.syntheticChunks, ...vectorChunks].slice(0, 8)
@@ -288,6 +339,7 @@ export async function executeDualRagQuery(params: ExecuteQueryParams): Promise<{
   let dualResponse: DualRAGResponse;
 
   if (activeApiKey) {
+    // Always pass retrieved chunks (or empty context) to the LLM; never short-circuit
     const userPrompt = buildUserPrompt(
       trimmedQuery,
       vectorChunks,
@@ -307,18 +359,8 @@ export async function executeDualRagQuery(params: ExecuteQueryParams): Promise<{
         });
 
         const result = await model.generateContent(userPrompt);
-        const rawText = result.response.text();
-        const parsed = JSON.parse(rawText);
-
-        dualResponse = {
-          document_grounded_answer:
-            parsed.document_grounded_answer ||
-            'I cannot find this information in the provided documents.',
-          citations: Array.isArray(parsed.citations) ? parsed.citations : [],
-          supplemental_knowledge_answer:
-            parsed.supplemental_knowledge_answer ||
-            'Supplemental AI Insight: No supplemental context available at this moment.',
-        };
+        const parsed = JSON.parse(result.response.text());
+        dualResponse = normalizeLLMResponse(parsed);
       } catch (geminiErr: any) {
         console.warn(
           'Gemini inference failed, falling back to offline synthesizer:',
@@ -345,18 +387,8 @@ export async function executeDualRagQuery(params: ExecuteQueryParams): Promise<{
           temperature: 0.1,
         });
 
-        const rawContent = completion.choices[0]?.message?.content || '{}';
-        const parsed = JSON.parse(rawContent);
-
-        dualResponse = {
-          document_grounded_answer:
-            parsed.document_grounded_answer ||
-            'I cannot find this information in the provided documents.',
-          citations: Array.isArray(parsed.citations) ? parsed.citations : [],
-          supplemental_knowledge_answer:
-            parsed.supplemental_knowledge_answer ||
-            'Supplemental AI Insight: No supplemental context available at this moment.',
-        };
+        const parsed = JSON.parse(completion.choices[0]?.message?.content || '{}');
+        dualResponse = normalizeLLMResponse(parsed);
       } catch (openAiErr: any) {
         console.warn(
           'OpenAI inference failed, falling back to offline synthesizer:',

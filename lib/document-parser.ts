@@ -1,10 +1,13 @@
 import pdf from 'pdf-parse';
 import mammoth from 'mammoth';
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const WordExtractor = require('word-extractor');
 import { DocumentChunk, SourceType, TabularSheet } from './types';
 import { parseSpreadsheet } from './spreadsheet-parser';
 
 export interface ParsedDocumentResult {
   sourceType: SourceType;
+  fileType?: string;
   pages: { pageNumber: number; text: string; sectionName?: string }[];
   pageCount: number;
   totalCharacters: number;
@@ -49,6 +52,7 @@ export async function parseDocument(
     const excelOut = parseSpreadsheet(buffer, filename, extension);
     return {
       sourceType: 'excel',
+      fileType: extension || 'xlsx',
       pages:
         excelOut.pages.length > 0
           ? excelOut.pages
@@ -62,22 +66,30 @@ export async function parseDocument(
       tabularSheets: excelOut.tabularSheets,
     };
   } else if (extension === 'pdf' || mimeType === 'application/pdf') {
-    return parsePDF(buffer);
+    const res = await parsePDF(buffer);
+    return { ...res, fileType: 'pdf' };
   } else if (
     extension === 'docx' ||
     mimeType === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
   ) {
-    return parseDOCX(buffer);
+    const res = await parseDOCX(buffer);
+    return { ...res, fileType: 'docx' };
+  } else if (extension === 'doc' || mimeType === 'application/msword') {
+    const res = await parseDOC(buffer);
+    return { ...res, fileType: 'doc' };
   } else if (extension === 'txt' || mimeType === 'text/plain') {
-    return parseTXT(buffer);
+    const res = await parseTXT(buffer);
+    return { ...res, fileType: 'txt' };
   } else {
     throw new Error(
-      `Unsupported file type: .${extension}. Please upload PDF, Excel (.xlsx, .xls, .csv), DOCX, or TXT.`
+      `Unsupported file type: .${extension}. Please upload PDF, DOC, DOCX, Excel (.xlsx, .xls, .csv), or TXT.`
     );
   }
 }
 
 async function parsePDF(buffer: Buffer): Promise<ParsedDocumentResult> {
+  // Isolate bytes into a standalone Uint8Array to avoid Node Buffer slab-pool offset bugs in pdf-parse
+  const pdfBytes = Uint8Array.from(buffer);
   const pages: { pageNumber: number; text: string }[] = [];
 
   const customPageRender = async (pageData: any) => {
@@ -164,7 +176,7 @@ async function parsePDF(buffer: Buffer): Promise<ParsedDocumentResult> {
   let numPages = 1;
 
   try {
-    const pdfData = await pdf(buffer, {
+    const pdfData = await pdf(pdfBytes as unknown as Buffer, {
       pagerender: customPageRender,
       max: 0,
     });
@@ -176,7 +188,7 @@ async function parsePDF(buffer: Buffer): Promise<ParsedDocumentResult> {
   // If custom pagerender did not extract sufficient text, fallback to default pdf-parse
   if (pages.length === 0 || pages.reduce((acc, p) => acc + p.text.length, 0) < 50) {
     try {
-      const defaultData = await pdf(buffer);
+      const defaultData = await pdf(pdfBytes as unknown as Buffer);
       const defaultText = cleanExtractedText(defaultData.text || '');
       numPages = defaultData.numpages || 1;
 
@@ -234,29 +246,115 @@ async function parsePDF(buffer: Buffer): Promise<ParsedDocumentResult> {
   };
 }
 
-async function parseDOCX(buffer: Buffer): Promise<ParsedDocumentResult> {
-  const result = await mammoth.extractRawText({ buffer });
-  const rawText = cleanExtractedText(result.value || '');
+function decodeHtmlEntities(text: string): string {
+  return text
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/&#(\d+);/g, (_, num) => String.fromCharCode(Number(num)));
+}
 
-  const paragraphs = rawText.split(/\n\s*\n/).filter((p) => p.trim().length > 0);
+function stripHtmlTags(html: string): string {
+  return decodeHtmlEntities(html.replace(/<[^>]+>/g, ' '))
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Extracts readable paragraphs and structured table rows from HTML (e.g. mammoth HTML output).
+ */
+function extractParagraphsAndTablesFromHtml(html: string): string {
+  if (!html) return '';
+  const blocks: string[] = [];
+  const tokenRegex = /<table[\s\S]*?<\/table>|<(?:p|h[1-6]|li|div)[^>]*>[\s\S]*?<\/(?:p|h[1-6]|li|div)>/gi;
+  const matches = html.match(tokenRegex);
+
+  if (!matches || matches.length === 0) {
+    return cleanExtractedText(stripHtmlTags(html));
+  }
+
+  let tableCount = 0;
+  for (const block of matches) {
+    if (/^<table/i.test(block)) {
+      tableCount++;
+      const rowMatches = block.match(/<tr[\s\S]*?<\/tr>/gi) || [];
+      const tableRows: string[][] = [];
+      let firstRowHasTh = false;
+
+      rowMatches.forEach((trHtml, rIdx) => {
+        if (rIdx === 0 && /<th[\s>]/i.test(trHtml)) {
+          firstRowHasTh = true;
+        }
+        const cellMatches = trHtml.match(/<t[hd][^>]*>[\s\S]*?<\/t[hd]>/gi) || [];
+        const cells = cellMatches.map((c) => stripHtmlTags(c));
+        if (cells.some((c) => c.length > 0)) {
+          tableRows.push(cells);
+        }
+      });
+
+      if (tableRows.length > 0) {
+        const lines: string[] = [];
+        const headerRow = tableRows[0];
+        const useHeaders =
+          tableRows.length > 1 &&
+          headerRow.length >= 2 &&
+          (firstRowHasTh || headerRow.every((h) => h.length > 0 && h.length < 60));
+
+        if (useHeaders) {
+          for (let r = 1; r < tableRows.length; r++) {
+            const pairs = tableRows[r]
+              .map((val, cIdx) => {
+                const col = headerRow[cIdx] || `Col_${cIdx + 1}`;
+                return val ? `${col}: ${val}` : null;
+              })
+              .filter(Boolean);
+            if (pairs.length > 0) {
+              lines.push(`Table ${tableCount} | Row ${r + 1} | ${pairs.join(' | ')}`);
+            }
+          }
+        } else {
+          tableRows.forEach((rowCells, rIdx) => {
+            lines.push(`Table ${tableCount} | Row ${rIdx + 1} | ${rowCells.join(' | ')}`);
+          });
+        }
+        if (lines.length > 0) {
+          blocks.push(lines.join('\n'));
+        }
+      }
+    } else {
+      const txt = stripHtmlTags(block);
+      if (txt) {
+        blocks.push(txt);
+      }
+    }
+  }
+
+  return cleanExtractedText(blocks.join('\n\n'));
+}
+
+function paginateSections(
+  sections: string[],
+  charsPerPage: number
+): { pageNumber: number; text: string; sectionName?: string }[] {
   const pages: { pageNumber: number; text: string; sectionName?: string }[] = [];
-
   let currentPage = 1;
   let currentBuffer: string[] = [];
   let currentLen = 0;
-  const charsPerPage = 2500;
 
-  for (const para of paragraphs) {
-    if (currentLen + para.length > charsPerPage && currentBuffer.length > 0) {
+  for (const sec of sections) {
+    if (currentLen + sec.length > charsPerPage && currentBuffer.length > 0) {
       pages.push({
         pageNumber: currentPage++,
         text: currentBuffer.join('\n\n'),
       });
-      currentBuffer = [para];
-      currentLen = para.length;
+      currentBuffer = [sec];
+      currentLen = sec.length;
     } else {
-      currentBuffer.push(para);
-      currentLen += para.length;
+      currentBuffer.push(sec);
+      currentLen += sec.length;
     }
   }
 
@@ -267,9 +365,85 @@ async function parseDOCX(buffer: Buffer): Promise<ParsedDocumentResult> {
     });
   }
 
+  return pages;
+}
+
+async function parseDOCX(buffer: Buffer): Promise<ParsedDocumentResult> {
+  let rawText = '';
+  try {
+    const htmlRes = await mammoth.convertToHtml({ buffer });
+    rawText = extractParagraphsAndTablesFromHtml(htmlRes.value || '');
+  } catch (err) {
+    console.warn('mammoth HTML table extraction fallback to raw text:', err);
+  }
+
+  if (!rawText) {
+    const result = await mammoth.extractRawText({ buffer });
+    rawText = cleanExtractedText(result.value || '');
+  }
+
+  const paragraphs = rawText.split(/\n\s*\n/).filter((p) => p.trim().length > 0);
+  const pages = paginateSections(paragraphs, 2500);
   const totalChars = rawText.length;
+
   return {
     sourceType: 'docx',
+    pages: pages.length > 0 ? pages : [{ pageNumber: 1, text: rawText }],
+    pageCount: pages.length || 1,
+    totalCharacters: totalChars,
+    isScannedWarning: totalChars < 30,
+  };
+}
+
+function extractTextFromRtf(rtf: string): string {
+  return cleanExtractedText(
+    rtf
+      .replace(/\{\\\*[^}]*\}/g, '')
+      .replace(/\\par[d]?/g, '\n\n')
+      .replace(/\\tab/g, ' | ')
+      .replace(/\\'[0-9a-f]{2}/gi, ' ')
+      .replace(/\\[a-z]+-?\d* ?/gi, '')
+      .replace(/[{}]/g, '')
+  );
+}
+
+async function parseDOC(buffer: Buffer): Promise<ParsedDocumentResult> {
+  const head = buffer.subarray(0, 64).toString('utf-8').trimStart();
+  let rawText = '';
+
+  // Handle disguised ZIP/OOXML, RTF, or HTML saved with .doc extension
+  if (buffer.length >= 2 && buffer[0] === 0x50 && buffer[1] === 0x4b) {
+    const docxRes = await parseDOCX(buffer);
+    return { ...docxRes, sourceType: 'doc' };
+  } else if (head.startsWith('{\\rtf')) {
+    rawText = extractTextFromRtf(buffer.toString('utf-8'));
+  } else if (/^(?:<!doctype|<html|<\?xml)/i.test(head)) {
+    rawText = extractParagraphsAndTablesFromHtml(buffer.toString('utf-8'));
+  } else {
+    try {
+      const extractor = new WordExtractor();
+      const doc = await extractor.extract(buffer);
+      const parts = [
+        doc.getHeaders?.({ includeFooters: false }) || '',
+        doc.getBody?.() || '',
+        doc.getFootnotes?.() || '',
+        doc.getEndnotes?.() || '',
+      ]
+        .map((s: string) => s.trim())
+        .filter((s: string) => s.length > 0);
+      rawText = cleanExtractedText(parts.join('\n\n'));
+    } catch (err) {
+      console.warn('word-extractor failed, trying raw text fallback:', err);
+      rawText = cleanExtractedText(buffer.toString('utf-8').replace(/[^\x20-\x7E\n\r\t]/g, ' '));
+    }
+  }
+
+  const sections = rawText.split(/\n\s*\n/).filter((p) => p.trim().length > 0);
+  const pages = paginateSections(sections, 2500);
+  const totalChars = rawText.length;
+
+  return {
+    sourceType: 'doc',
     pages: pages.length > 0 ? pages : [{ pageNumber: 1, text: rawText }],
     pageCount: pages.length || 1,
     totalCharacters: totalChars,
@@ -280,35 +454,9 @@ async function parseDOCX(buffer: Buffer): Promise<ParsedDocumentResult> {
 async function parseTXT(buffer: Buffer): Promise<ParsedDocumentResult> {
   const rawText = cleanExtractedText(buffer.toString('utf-8'));
   const sections = rawText.split(/\n\s*\n/).filter((s) => s.trim().length > 0);
-  const pages: { pageNumber: number; text: string; sectionName?: string }[] = [];
-
-  let currentPage = 1;
-  let currentBuffer: string[] = [];
-  let currentLen = 0;
-  const charsPerPage = 2000;
-
-  for (const section of sections) {
-    if (currentLen + section.length > charsPerPage && currentBuffer.length > 0) {
-      pages.push({
-        pageNumber: currentPage++,
-        text: currentBuffer.join('\n\n'),
-      });
-      currentBuffer = [section];
-      currentLen = section.length;
-    } else {
-      currentBuffer.push(section);
-      currentLen += section.length;
-    }
-  }
-
-  if (currentBuffer.length > 0) {
-    pages.push({
-      pageNumber: currentPage,
-      text: currentBuffer.join('\n\n'),
-    });
-  }
-
+  const pages = paginateSections(sections, 2000);
   const totalChars = rawText.length;
+
   return {
     sourceType: 'txt',
     pages: pages.length > 0 ? pages : [{ pageNumber: 1, text: rawText }],

@@ -212,7 +212,7 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
               Ask Anything About Your Document
             </h3>
             <p className="text-xs text-slate-500 mb-6 leading-relaxed">
-              Every query generates two strictly separated outputs: a 100% grounded document answer with exact page citations, plus broader supplemental world intelligence.
+              When found in your file(s), you get the direct cited answer plus an <strong>AI Explanation</strong> to understand it easily. If not in the file(s), it notes that briefly and answers via <strong>AI Information</strong>.
             </p>
 
             {document && (

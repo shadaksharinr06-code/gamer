@@ -121,10 +121,13 @@ export async function POST(req: NextRequest) {
         sectionOrPara: c.sectionOrPara,
         sourceFile: c.sourceFile,
         sourceType: c.sourceType,
+        fileType: c.fileType,
         sheetName: c.sheetName,
         rowRange: c.rowRange,
         rowStart: c.rowStart,
         rowEnd: c.rowEnd,
+        chunkIndex: c.chunkIndex,
+        metadata: c.metadata,
       })),
       tabularSheets: clientTabularSheets,
     };
