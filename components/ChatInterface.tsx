@@ -212,7 +212,7 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
               Ask Anything About Your Document
             </h3>
             <p className="text-xs text-slate-500 mb-6 leading-relaxed">
-              When found in your file(s), you get the direct cited answer plus an <strong>AI Explanation</strong> to understand it easily. If not in the file(s), it notes that briefly and answers via <strong>AI Information</strong>.
+              When found in your file(s), you get exact cited facts under <strong>From Your File(s)</strong> plus <strong>About This Topic (AI Context)</strong>. If not in the file(s), it notes that briefly and answers under <strong>About This Topic (AI Information)</strong>.
             </p>
 
             {document && (

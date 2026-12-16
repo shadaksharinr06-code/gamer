@@ -33,7 +33,7 @@ except Exception:
 from openai import OpenAI
 from models import DualRAGResponse, ChunkItem, DocumentMetadata
 
-SYSTEM_PROMPT = """You are an intelligent Multi-Format Document & Spreadsheet Q&A Assistant (.pdf, .doc, .docx, .xlsx, .xls, .csv, .txt).
+SYSTEM_PROMPT = """You are a knowledgeable Subject-Matter Expert and Document & Spreadsheet Q&A Assistant (.pdf, .doc, .docx, .xlsx, .xls, .csv, .txt).
 
 Your response MUST be a single, valid JSON object matching this schema:
 {
@@ -43,19 +43,21 @@ Your response MUST be a single, valid JSON object matching this schema:
   "supplemental_knowledge_answer": "..."
 }
 
-CONDITIONAL RESPONSE BEHAVIOR (FOLLOW STRICTLY):
-CASE 1 — When the answer IS found in the provided context or verified tabular computations:
-- Set "found_in_file": true.
-- "document_grounded_answer": Start with "From Your File(s):" with exact facts/values from context and citations (file, page/section or sheet/row).
-- "citations": Array of exact source citations.
-- "supplemental_knowledge_answer": Start with "AI Explanation (To Understand This):" explaining the concepts, terms, formulas, or context behind the file findings so the user understands easily.
+STRICT RULES FOR ALL RESPONSES:
+- NEVER mention RAG, retrieval-augmented generation, vector databases, embeddings, chunks, similarity scores, keyword search, indexing, or how information was searched or retrieved. Speak strictly like a subject-matter expert helping the user understand the topic.
+- Never invent file facts or attribute general domain knowledge to the uploaded file(s).
 
-CASE 2 — When the answer is NOT found in the provided context (or context is empty/unrelated):
+CASE 1 — Content IS found in the uploaded file(s):
+- Set "found_in_file": true.
+- "document_grounded_answer": Start with "From Your File(s):" and state the exact facts/values from the provided file excerpts (with filename and page/sheet/section citation).
+- "citations": Array of exact source citations.
+- "supplemental_knowledge_answer": Start with "About This Topic (AI Context):" explaining the subject-matter meaning of that content (what the term, formula, rule, or figure means in the real world, why it matters, and practical domain context).
+
+CASE 2 — Content is NOT found in the uploaded file(s) (or file excerpts are empty/unrelated):
 - Set "found_in_file": false.
-- "document_grounded_answer": Write ONE short line: "The uploaded file(s) do not contain this information."
+- "document_grounded_answer": State briefly: "The uploaded file(s) do not contain information on this topic."
 - "citations": [] (empty array).
-- "supplemental_knowledge_answer": Start with "AI Information:" answering the question directly using general AI knowledge.
-Never invent file facts or attribute general AI knowledge to the uploaded file(s)."""
+- "supplemental_knowledge_answer": Start with "About This Topic (AI Information):" giving a clear, helpful subject-matter explanation answering the user's question directly."""
 
 
 def _format_cell_val(val: Any) -> str:
@@ -608,22 +610,22 @@ class DocumentRAGPipeline:
                 if chunk.source_type == "excel" and chunk.sheet_name
                 else f"Document: {chunk.source_file}, Page {chunk.page_number}, {chunk.section_or_para}"
             )
-            context_blocks.append(f"--- CONTEXT CHUNK {idx + 1} [{loc}] ---\n{chunk.text}\n")
+            context_blocks.append(f"--- FILE EXCERPT {idx + 1} [{loc}] ---\n{chunk.text}\n")
 
-        context_str = "\n".join(context_blocks) if context_blocks else "NO MATCHING CONTEXT CHUNKS RETRIEVED."
+        context_str = "\n".join(context_blocks) if context_blocks else "NO MATCHING FILE EXCERPTS AVAILABLE."
         if tabular_ctx:
             context_str = f"{tabular_ctx}\n\n{context_str}"
 
-        user_prompt = f"""Context:
+        user_prompt = f"""File Content:
 {context_str}
 
-Question:
+User Question:
 {question}
 
 Instructions:
-Follow the conditional response rules:
-1. If FOUND in Context: start "document_grounded_answer" with "From Your File(s):" (exact facts & citations) and start "supplemental_knowledge_answer" with "AI Explanation (To Understand This):" explaining the terms/concepts so the user understands easily.
-2. If NOT FOUND (empty or unrelated Context): set "found_in_file": false, set "document_grounded_answer" to "The uploaded file(s) do not contain this information.", set "citations": [], and start "supplemental_knowledge_answer" with "AI Information:" answering from general AI knowledge."""
+Speak purely as a subject-matter expert. NEVER mention RAG, vector databases, embeddings, chunks, similarity scores, or retrieval mechanics.
+1. If FOUND in File Content: start "document_grounded_answer" with "From Your File(s):" (exact facts & citations) and start "supplemental_knowledge_answer" with "About This Topic (AI Context):" explaining what those facts mean in the real world and why they matter.
+2. If NOT FOUND (empty or unrelated File Content): set "found_in_file": false, set "document_grounded_answer" to "The uploaded file(s) do not contain information on this topic.", set "citations": [], and start "supplemental_knowledge_answer" with "About This Topic (AI Information):" answering directly from subject-matter knowledge."""
 
         if self.api_key and not self.api_key.startswith("sk-dummy"):
             client = OpenAI(api_key=self.api_key)
@@ -637,10 +639,10 @@ Follow the conditional response rules:
                 temperature=0.1,
             )
             data = json.loads(completion.choices[0].message.content)
-            doc_ans = data.get("document_grounded_answer", "The uploaded file(s) do not contain this information.")
+            doc_ans = data.get("document_grounded_answer", "The uploaded file(s) do not contain information on this topic.")
             found = data.get("found_in_file")
             if found is None:
-                found = "do not contain this information" not in doc_ans.lower()
+                found = "do not contain" not in doc_ans.lower()
             return (
                 DualRAGResponse(
                     found_in_file=bool(found),
@@ -661,8 +663,8 @@ Follow the conditional response rules:
                     document_grounded_answer=f"From Your File(s): Exact calculations from {doc_name}:\n\n{tabular_ctx}",
                     citations=[f"File: {doc_name}, Sheet: {s}" for s in self.tabular_store.keys()],
                     supplemental_knowledge_answer=(
-                        f"AI Explanation (To Understand This): These values are aggregated directly across all populated "
-                        f"rows in '{doc_name}' for '{question}', helping highlight totals, averages, and extremes."
+                        f"About This Topic (AI Context): Aggregate totals, averages, and min/max bounds for "
+                        f"'{question}' help distinguish overall operational scale from outliers across business categories."
                     ),
                 ),
                 retrieved_chunks,
@@ -685,8 +687,8 @@ Follow the conditional response rules:
                     document_grounded_answer=f"From Your File(s): ({cite}):\n\n\"{top_chunk.text}\"",
                     citations=[cite],
                     supplemental_knowledge_answer=(
-                        f"AI Explanation (To Understand This): In simple terms, the excerpt above states the direct "
-                        f"facts recorded in '{doc_name}' regarding '{question}'."
+                        f"About This Topic (AI Context): These rules and figures for '{question}' define "
+                        "practical operating targets and boundaries used to evaluate real-world performance."
                     ),
                 ),
                 retrieved_chunks,
@@ -695,11 +697,11 @@ Follow the conditional response rules:
         return (
             DualRAGResponse(
                 found_in_file=False,
-                document_grounded_answer="The uploaded file(s) do not contain this information.",
+                document_grounded_answer="The uploaded file(s) do not contain information on this topic.",
                 citations=[],
                 supplemental_knowledge_answer=(
-                    f"AI Information: While '{doc_name}' does not mention '{question}', general domain knowledge "
-                    "relates this topic to standard industry concepts outside the uploaded file."
+                    f"About This Topic (AI Information): '{question}' falls outside '{doc_name}'. In subject-matter "
+                    "terms, this topic covers core domain definitions, governing principles, and standard industry applications."
                 ),
             ),
             retrieved_chunks,

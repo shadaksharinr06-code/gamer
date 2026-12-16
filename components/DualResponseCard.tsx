@@ -34,6 +34,7 @@ export const DualResponseCard: React.FC<DualResponseCardProps> = ({
   const answerLower = response.document_grounded_answer.toLowerCase();
   const isNotFound =
     response.found_in_file === false ||
+    answerLower.includes('do not contain information on this topic') ||
     answerLower.includes('do not contain this information') ||
     answerLower.includes('does not contain this information') ||
     answerLower.includes('i cannot find this information in the provided documents') ||
@@ -56,7 +57,7 @@ export const DualResponseCard: React.FC<DualResponseCardProps> = ({
       <div className="flex items-center justify-between px-4 py-2.5 bg-slate-50/80 border-b border-slate-200/70 text-xs">
         <div className="flex items-center gap-2 text-slate-500 font-medium">
           <Sparkles className="w-3.5 h-3.5 text-blue-600" />
-          <span>Dual RAG Synthesis</span>
+          <span>File &amp; Subject-Matter Q&amp;A</span>
         </div>
 
         <div className="flex items-center gap-1.5 bg-slate-200/60 p-0.5 rounded-lg">
@@ -115,9 +116,9 @@ export const DualResponseCard: React.FC<DualResponseCardProps> = ({
             }`}
           >
             <Globe2 className="w-4 h-4 text-purple-600" />
-            <span>{isNotFound ? 'AI Information' : 'AI Explanation'}</span>
+            <span>{isNotFound ? 'About This Topic (AI Information)' : 'About This Topic (AI Context)'}</span>
             <span className="px-1.5 py-0.2 bg-purple-100 text-purple-800 rounded text-[10px]">
-              {isNotFound ? 'General AI' : 'Understand File'}
+              {isNotFound ? 'Domain Answer' : 'Subject Context'}
             </span>
           </button>
         </div>
@@ -179,7 +180,7 @@ export const DualResponseCard: React.FC<DualResponseCardProps> = ({
                       Not Found in Uploaded File(s)
                     </p>
                     <p className="text-xs text-amber-800 mt-0.5">
-                      The uploaded file(s) do not contain this content. See the AI Information section for an answer from general AI knowledge.
+                      The uploaded file(s) do not contain information on this topic. See About This Topic (AI Information) for a subject-matter answer.
                     </p>
                   </div>
                 </div>
@@ -225,12 +226,12 @@ export const DualResponseCard: React.FC<DualResponseCardProps> = ({
                   </div>
                   <div>
                     <h4 className="text-xs font-bold uppercase tracking-wider text-purple-900">
-                      {isNotFound ? 'AI Information' : 'AI Explanation (To Understand This)'}
+                      {isNotFound ? 'About This Topic (AI Information)' : 'About This Topic (AI Context)'}
                     </h4>
                     <span className="text-[11px] text-purple-600/80">
                       {isNotFound
-                        ? 'General AI answer (outside uploaded file)'
-                        : 'Concept & context breakdown for file findings'}
+                        ? 'Subject-matter answer from general domain knowledge'
+                        : 'Real-world subject meaning & practical context'}
                     </span>
                   </div>
                 </div>
@@ -248,13 +249,13 @@ export const DualResponseCard: React.FC<DualResponseCardProps> = ({
                 </button>
               </div>
 
-              {/* World Knowledge Disclaimer Chip */}
+              {/* Subject-Matter Knowledge Disclaimer Chip */}
               <div className="mb-3 px-2.5 py-1.5 rounded-lg bg-purple-100/70 border border-purple-200 flex items-center gap-2">
                 <span className="w-2 h-2 rounded-full bg-purple-500 shrink-0" />
                 <span className="text-[11px] font-medium text-purple-800">
                   {isNotFound
-                    ? 'General AI knowledge — the uploaded file(s) do not contain this content.'
-                    : 'AI explanation to help you understand the terms and context in your file.'}
+                    ? 'Subject-matter explanation from general AI knowledge.'
+                    : 'Domain context explaining what these file facts mean in practice.'}
                 </span>
               </div>
 
@@ -265,8 +266,8 @@ export const DualResponseCard: React.FC<DualResponseCardProps> = ({
             </div>
 
             <div className="mt-4 pt-3 border-t border-purple-100/60 flex items-center justify-between text-[11px] text-slate-400">
-              <span>External AI synthesis</span>
-              <span>GPT-4o World Knowledge</span>
+              <span>Subject-Matter Context</span>
+              <span>Domain Knowledge</span>
             </div>
           </div>
         )}

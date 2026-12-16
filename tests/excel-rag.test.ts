@@ -237,6 +237,13 @@ export async function runAllTests() {
     sourceType: 'docx',
   });
 
+  function assertNoRetrievalJargon(text: string, label: string) {
+    assert.ok(
+      !/\b(rag|vector|embedding|embeddings|chunk|chunks|similarity|retrieval|bm25|indexer)\b/i.test(text),
+      `${label} must NEVER mention RAG/vector/embedding/chunk/similarity/retrieval jargon, got: ${text}`
+    );
+  }
+
   // PDF in-file query
   const pdfInFile = await executeDualRagQuery({
     query: 'What is the SLA uptime target?',
@@ -247,8 +254,9 @@ export async function runAllTests() {
   assert.ok(pdfInFile.response.document_grounded_answer.includes('99.95%'));
   assert.ok(pdfInFile.response.citations.length > 0);
   assert.ok(
-    pdfInFile.response.supplemental_knowledge_answer.startsWith('AI Explanation (To Understand This):')
+    pdfInFile.response.supplemental_knowledge_answer.startsWith('About This Topic (AI Context):')
   );
+  assertNoRetrievalJargon(pdfInFile.response.supplemental_knowledge_answer, 'PDF in-file');
 
   // PDF out-of-file query
   const pdfOutFile = await executeDualRagQuery({
@@ -258,10 +266,13 @@ export async function runAllTests() {
   assert.equal(pdfOutFile.response.found_in_file, false);
   assert.equal(
     pdfOutFile.response.document_grounded_answer,
-    'The uploaded file(s) do not contain this information.'
+    'The uploaded file(s) do not contain information on this topic.'
   );
   assert.deepEqual(pdfOutFile.response.citations, []);
-  assert.ok(pdfOutFile.response.supplemental_knowledge_answer.startsWith('AI Information:'));
+  assert.ok(
+    pdfOutFile.response.supplemental_knowledge_answer.startsWith('About This Topic (AI Information):')
+  );
+  assertNoRetrievalJargon(pdfOutFile.response.supplemental_knowledge_answer, 'PDF out-of-file');
 
   // DOCX in-file table query
   const docxInFile = await executeDualRagQuery({
@@ -271,8 +282,9 @@ export async function runAllTests() {
   assert.equal(docxInFile.response.found_in_file, true);
   assert.ok(docxInFile.response.document_grounded_answer.includes('15 minutes'));
   assert.ok(
-    docxInFile.response.supplemental_knowledge_answer.startsWith('AI Explanation (To Understand This):')
+    docxInFile.response.supplemental_knowledge_answer.startsWith('About This Topic (AI Context):')
   );
+  assertNoRetrievalJargon(docxInFile.response.supplemental_knowledge_answer, 'DOCX in-file');
 
   // Excel in-file aggregation queries (total, filtered merged row, group-by, large sheet max)
   const excelTotal = await executeDualRagQuery({
@@ -283,14 +295,16 @@ export async function runAllTests() {
   assert.ok(excelTotal.response.document_grounded_answer.startsWith('From Your File(s):'));
   assert.ok(excelTotal.response.document_grounded_answer.includes('3,000'));
   assert.ok(
-    excelTotal.response.supplemental_knowledge_answer.startsWith('AI Explanation (To Understand This):')
+    excelTotal.response.supplemental_knowledge_answer.startsWith('About This Topic (AI Context):')
   );
+  assertNoRetrievalJargon(excelTotal.response.supplemental_knowledge_answer, 'Excel total');
 
   const northRes = await executeDualRagQuery({
     query: 'What is the total revenue for North?',
     sessionId: xlsxSessionId,
   });
   assert.ok(northRes.response.document_grounded_answer.includes('2,000'));
+  assertNoRetrievalJargon(northRes.response.supplemental_knowledge_answer, 'Excel North');
 
   const groupRes = await executeDualRagQuery({
     query: 'What is the total revenue by Category in Sales?',
@@ -300,6 +314,7 @@ export async function runAllTests() {
     groupRes.response.document_grounded_answer.includes('2,550') &&
       groupRes.response.document_grounded_answer.includes('450')
   );
+  assertNoRetrievalJargon(groupRes.response.supplemental_knowledge_answer, 'Excel groupBy');
 
   const maxRes = await executeDualRagQuery({
     query: 'What is the highest Stock in LargeInventory?',
@@ -309,6 +324,7 @@ export async function runAllTests() {
     maxRes.response.document_grounded_answer.includes('9,999') &&
       maxRes.response.document_grounded_answer.includes('Row 143')
   );
+  assertNoRetrievalJargon(maxRes.response.supplemental_knowledge_answer, 'Excel max');
 
   // Excel out-of-file query
   const excelOutFile = await executeDualRagQuery({
@@ -318,18 +334,22 @@ export async function runAllTests() {
   assert.equal(excelOutFile.response.found_in_file, false);
   assert.equal(
     excelOutFile.response.document_grounded_answer,
-    'The uploaded file(s) do not contain this information.'
+    'The uploaded file(s) do not contain information on this topic.'
   );
   assert.deepEqual(excelOutFile.response.citations, []);
-  assert.ok(excelOutFile.response.supplemental_knowledge_answer.startsWith('AI Information:'));
+  assert.ok(
+    excelOutFile.response.supplemental_knowledge_answer.startsWith('About This Topic (AI Information):')
+  );
+  assertNoRetrievalJargon(excelOutFile.response.supplemental_knowledge_answer, 'Excel out-of-file');
 
   console.log('4. Testing conditional system prompt & empty-context prompt passing...');
   assert.ok(SYSTEM_PROMPT.includes('From Your File(s):'));
-  assert.ok(SYSTEM_PROMPT.includes('AI Explanation (To Understand This):'));
-  assert.ok(SYSTEM_PROMPT.includes('AI Information:'));
+  assert.ok(SYSTEM_PROMPT.includes('About This Topic (AI Context):'));
+  assert.ok(SYSTEM_PROMPT.includes('About This Topic (AI Information):'));
+  assert.ok(SYSTEM_PROMPT.includes('NEVER mention RAG'));
   const emptyPrompt = buildUserPrompt('What is photosynthesis?', []);
-  assert.ok(emptyPrompt.includes('NO MATCHING CONTEXT CHUNKS RETRIEVED'));
-  assert.ok(emptyPrompt.includes('AI Information:'));
+  assert.ok(emptyPrompt.includes('NO MATCHING FILE EXCERPTS AVAILABLE'));
+  assert.ok(emptyPrompt.includes('About This Topic (AI Information):'));
 
   vectorStore.clearSession(xlsxSessionId);
   vectorStore.clearSession(pdfSessionId);
