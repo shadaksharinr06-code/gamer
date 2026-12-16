@@ -65,7 +65,8 @@ docs/
 backend/docs/
 *.sqlite3
 
-# Build cache
+# Build cache & local auth db
 *.tsbuildinfo
+.data/
 
 .vercel

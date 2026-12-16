@@ -3,6 +3,8 @@ import { parseDocument } from '@/lib/document-parser';
 import { RecursiveTextSplitter } from '@/lib/text-splitter';
 import { vectorStore } from '@/lib/vector-store';
 import { DocumentMetadata } from '@/lib/types';
+import { getAuthenticatedSession } from '@/lib/auth-session';
+import { recordUploadActivity } from '@/lib/auth-store';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
@@ -11,6 +13,14 @@ const MAX_FILE_SIZE = 25 * 1024 * 1024; // 25 MB
 
 export async function POST(req: NextRequest) {
   try {
+    const authSession = await getAuthenticatedSession(req);
+    if (!authSession) {
+      return NextResponse.json(
+        { error: 'Authentication required. Please sign in to upload files.' },
+        { status: 401 }
+      );
+    }
+
     const formData = await req.formData();
     const file = formData.get('file') as File | null;
     const sessionId = (formData.get('sessionId') as string) || `sess_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
@@ -131,6 +141,18 @@ export async function POST(req: NextRequest) {
       })),
       tabularSheets: clientTabularSheets,
     };
+
+    try {
+      await recordUploadActivity({
+        userId: authSession.userId,
+        userEmail: authSession.email,
+        userName: authSession.name,
+        filename,
+        fileType: parseResult.fileType || parseResult.sourceType,
+      });
+    } catch (logErr) {
+      console.warn('Could not log upload activity:', logErr);
+    }
 
     return NextResponse.json({
       success: true,

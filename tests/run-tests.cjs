@@ -2,8 +2,11 @@ const createJiti = require('jiti');
 const jiti = createJiti(__filename);
 
 async function main() {
-  const mod = jiti('./excel-rag.test.ts');
-  await mod.runAllTests();
+  const ragMod = jiti('./excel-rag.test.ts');
+  await ragMod.runAllTests();
+
+  const authMod = jiti('./auth.test.ts');
+  await authMod.runAuthTests();
 }
 
 main().catch((err) => {

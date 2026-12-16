@@ -1,8 +1,17 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { executeDualRagQuery } from '@/lib/query-engine';
+import { getAuthenticatedSession } from '@/lib/auth-session';
 
 export async function POST(req: NextRequest) {
   try {
+    const authSession = await getAuthenticatedSession(req);
+    if (!authSession) {
+      return NextResponse.json(
+        { error: 'Authentication required. Please sign in to continue.' },
+        { status: 401 }
+      );
+    }
+
     const body = await req.json();
     const {
       query,
