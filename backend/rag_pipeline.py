@@ -49,7 +49,7 @@ STRICT RULES FOR ALL RESPONSES:
 
 CASE 1 — Content IS found in the uploaded file(s):
 - Set "found_in_file": true.
-- "document_grounded_answer": Start with "From Your File(s):" and state the exact facts/values from the provided file excerpts (with filename and page/sheet/section citation).
+- "document_grounded_answer": Start with "From Your File(s):" and state the exact facts, rules, figures, and full details contained INSIDE the matching paragraph(s) or table rows—NEVER return only a section heading, paragraph number, or location reference without the paragraph's actual content. Cite filename and page/sheet/section.
 - "citations": Array of exact source citations.
 - "supplemental_knowledge_answer": Start with "About This Topic (AI Context):" explaining the subject-matter meaning of that content (what the term, formula, rule, or figure means in the real world, why it matters, and practical domain context).
 
@@ -333,7 +333,17 @@ class DocumentRAGPipeline:
         elif ext == "docx":
             self.source_type = "docx"
             doc = docx.Document(io.BytesIO(file_bytes))
-            blocks = [p.text.strip() for p in doc.paragraphs if p.text.strip()]
+            raw_items: List[Tuple[str, bool]] = []
+            for p in doc.paragraphs:
+                txt = p.text.strip()
+                if not txt:
+                    continue
+                style_name = (p.style.name if p.style else "") or ""
+                is_heading = style_name.lower().startswith("heading") or (
+                    len(txt) <= 85 and not txt.endswith((".", "!", "?")) and len(txt.split()) <= 10
+                )
+                raw_items.append((txt, is_heading))
+
             for t_idx, table in enumerate(doc.tables, start=1):
                 rows_text = []
                 raw_rows = [[cell.text.strip() for cell in row.cells] for row in table.rows]
@@ -350,7 +360,22 @@ class DocumentRAGPipeline:
                             if any(row_vals):
                                 rows_text.append(f"Table {t_idx} | Row {r_idx} | " + " | ".join(row_vals))
                 if rows_text:
-                    blocks.append("\n".join(rows_text))
+                    raw_items.append(("\n".join(rows_text), False))
+
+            # Merge headings onto their following body paragraphs so headings never become label-only chunks
+            blocks: List[str] = []
+            pending_heading: Optional[str] = None
+            for idx_item, (txt, is_h) in enumerate(raw_items):
+                if is_h and idx_item < len(raw_items) - 1:
+                    pending_heading = txt
+                    continue
+                if pending_heading:
+                    blocks.append(f"{pending_heading}\n{txt}")
+                    pending_heading = None
+                else:
+                    blocks.append(txt)
+            if pending_heading:
+                blocks.append(pending_heading)
 
             full_text = "\n\n".join(blocks)
             curr_page = 1
@@ -455,16 +480,12 @@ class DocumentRAGPipeline:
                     continue
                 paras = [p.strip() for p in page_text.split("\n\n") if p.strip()]
                 for p_idx, para in enumerate(paras):
-                    step = 650
-                    for start in range(0, max(1, len(para)), step):
-                        sub_chk = para[start:start + 800].strip()
-                        if not sub_chk:
-                            continue
+                    if len(para) <= 1000:
                         label = f"Para {p_idx + 1}"
                         chunk_items.append(
                             ChunkItem(
                                 id=f"chk_{chk_count}",
-                                text=sub_chk,
+                                text=para,
                                 page_number=page["page_number"],
                                 section_or_para=label,
                                 source_file=filename,
@@ -472,6 +493,24 @@ class DocumentRAGPipeline:
                             )
                         )
                         chk_count += 1
+                    else:
+                        step = 850
+                        for start in range(0, len(para), step):
+                            sub_chk = para[start:start + 1000].strip()
+                            if not sub_chk:
+                                continue
+                            label = f"Para {p_idx + 1}"
+                            chunk_items.append(
+                                ChunkItem(
+                                    id=f"chk_{chk_count}",
+                                    text=sub_chk,
+                                    page_number=page["page_number"],
+                                    section_or_para=label,
+                                    source_file=filename,
+                                    source_type=self.source_type,
+                                )
+                            )
+                            chk_count += 1
 
         if not chunk_items:
             raise ValueError("No extractable text or spreadsheet data found in file.")
@@ -624,7 +663,7 @@ User Question:
 
 Instructions:
 Speak purely as a subject-matter expert. NEVER mention RAG, vector databases, embeddings, chunks, similarity scores, or retrieval mechanics.
-1. If FOUND in File Content: start "document_grounded_answer" with "From Your File(s):" (exact facts & citations) and start "supplemental_knowledge_answer" with "About This Topic (AI Context):" explaining what those facts mean in the real world and why they matter.
+1. If FOUND in File Content: start "document_grounded_answer" with "From Your File(s):" and present the actual factual details contained INSIDE the matching paragraph(s) (never just a heading or location label), with citations, and start "supplemental_knowledge_answer" with "About This Topic (AI Context):" explaining what those facts mean in the real world and why they matter.
 2. If NOT FOUND (empty or unrelated File Content): set "found_in_file": false, set "document_grounded_answer" to "The uploaded file(s) do not contain information on this topic.", set "citations": [], and start "supplemental_knowledge_answer" with "About This Topic (AI Information):" answering directly from subject-matter knowledge."""
 
         if self.api_key and not self.api_key.startswith("sk-dummy"):

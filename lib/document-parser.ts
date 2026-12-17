@@ -5,6 +5,13 @@ const WordExtractor = require('word-extractor');
 import { DocumentChunk, SourceType, TabularSheet } from './types';
 import { parseSpreadsheet } from './spreadsheet-parser';
 
+export interface StructuredParagraph {
+  text: string;
+  pageNumber: number;
+  paragraphIndex: number;
+  sectionHeading?: string;
+}
+
 export interface ParsedDocumentResult {
   sourceType: SourceType;
   fileType?: string;
@@ -15,6 +22,7 @@ export interface ParsedDocumentResult {
   sheetNames?: string[];
   emptySheetNames?: string[];
   prechunkedChunks?: DocumentChunk[];
+  structuredParagraphs?: StructuredParagraph[];
   tabularSheets?: TabularSheet[];
 }
 
@@ -258,26 +266,108 @@ function decodeHtmlEntities(text: string): string {
 }
 
 function stripHtmlTags(html: string): string {
-  return decodeHtmlEntities(html.replace(/<[^>]+>/g, ' '))
+  return decodeHtmlEntities(
+    html.replace(/<br\s*\/?>/gi, ' ').replace(/<[^>]+>/g, ' ')
+  )
     .replace(/\s+/g, ' ')
     .trim();
 }
 
-/**
- * Extracts readable paragraphs and structured table rows from HTML (e.g. mammoth HTML output).
- */
-function extractParagraphsAndTablesFromHtml(html: string): string {
-  if (!html) return '';
-  const blocks: string[] = [];
-  const tokenRegex = /<table[\s\S]*?<\/table>|<(?:p|h[1-6]|li|div)[^>]*>[\s\S]*?<\/(?:p|h[1-6]|li|div)>/gi;
-  const matches = html.match(tokenRegex);
+function isLikelyHeadingText(text: string, isHeadingTag: boolean): boolean {
+  if (isHeadingTag) return true;
+  if (text.length === 0 || text.length > 85) return false;
+  if (text.endsWith(':')) return true;
+  // Short title-style line without sentence-ending punctuation
+  if (!/[.!?]$/.test(text) && text.split(/\s+/).length <= 10) return true;
+  return false;
+}
 
-  if (!matches || matches.length === 0) {
-    return cleanExtractedText(stripHtmlTags(html));
+function finalizeStructuredBlocks(
+  rawItems: { text: string; isHeading: boolean }[]
+): StructuredParagraph[] {
+  const result: StructuredParagraph[] = [];
+  let currentHeading: string | undefined;
+  let pendingHeading: string | undefined;
+  let currPage = 1;
+  let currPageChars = 0;
+  let paraIdx = 1;
+
+  for (let i = 0; i < rawItems.length; i++) {
+    const item = rawItems[i];
+    const clean = item.text.trim();
+    if (!clean) continue;
+
+    const hasNextBody = i < rawItems.length - 1;
+    if (isLikelyHeadingText(clean, item.isHeading) && hasNextBody) {
+      currentHeading = clean.replace(/:$/, '').trim();
+      pendingHeading = clean;
+      continue;
+    }
+
+    const fullText = pendingHeading ? `${pendingHeading}\n${clean}` : clean;
+    pendingHeading = undefined;
+
+    if (currPageChars + fullText.length > 2500 && currPageChars > 0) {
+      currPage++;
+      currPageChars = 0;
+    }
+
+    result.push({
+      text: fullText,
+      pageNumber: currPage,
+      paragraphIndex: paraIdx++,
+      sectionHeading: currentHeading,
+    });
+    currPageChars += fullText.length;
   }
 
+  // Flush trailing heading if file ended on a heading
+  if (pendingHeading) {
+    result.push({
+      text: pendingHeading,
+      pageNumber: currPage,
+      paragraphIndex: paraIdx,
+      sectionHeading: currentHeading,
+    });
+  }
+
+  return result;
+}
+
+/**
+ * Extracts readable paragraphs, headings, and structured table rows from HTML (e.g. mammoth output),
+ * attaching headings onto their body paragraphs so headings never become orphan label-only chunks.
+ */
+function extractParagraphsAndTablesFromHtml(html: string): {
+  rawText: string;
+  structuredParagraphs: StructuredParagraph[];
+} {
+  if (!html) return { rawText: '', structuredParagraphs: [] };
+
+  // Match tables and leaf blocks (do NOT match outer <div> wrappers that would swallow inner <p>/<table>)
+  const tokenRegex =
+    /<table[\s\S]*?<\/table>|<(h[1-6]|p|li|blockquote)[^>]*>[\s\S]*?<\/\1>/gi;
+  const matches = Array.from(html.matchAll(tokenRegex));
+
+  if (matches.length === 0) {
+    const fallback = cleanExtractedText(stripHtmlTags(html));
+    const lines = fallback
+      .split(/\n+/)
+      .map((l) => ({ text: l.trim(), isHeading: false }))
+      .filter((x) => x.text.length > 0);
+    return {
+      rawText: fallback,
+      structuredParagraphs: finalizeStructuredBlocks(lines),
+    };
+  }
+
+  const rawItems: { text: string; isHeading: boolean }[] = [];
   let tableCount = 0;
-  for (const block of matches) {
+
+  for (const match of matches) {
+    const block = match[0];
+    const tag = (match[1] || '').toLowerCase();
+
     if (/^<table/i.test(block)) {
       tableCount++;
       const rowMatches = block.match(/<tr[\s\S]*?<\/tr>/gi) || [];
@@ -321,18 +411,35 @@ function extractParagraphsAndTablesFromHtml(html: string): string {
           });
         }
         if (lines.length > 0) {
-          blocks.push(lines.join('\n'));
+          rawItems.push({ text: lines.join('\n'), isHeading: false });
         }
       }
     } else {
       const txt = stripHtmlTags(block);
       if (txt) {
-        blocks.push(txt);
+        const isHeading = /^h[1-6]$/.test(tag);
+        rawItems.push({ text: txt, isHeading });
       }
     }
   }
 
-  return cleanExtractedText(blocks.join('\n\n'));
+  const structuredParagraphs = finalizeStructuredBlocks(rawItems);
+  const rawText = structuredParagraphs.map((p) => p.text).join('\n\n');
+  return { rawText, structuredParagraphs };
+}
+
+function buildPagesFromStructuredParagraphs(
+  paragraphs: StructuredParagraph[]
+): { pageNumber: number; text: string; sectionName?: string }[] {
+  const byPage = new Map<number, string[]>();
+  for (const p of paragraphs) {
+    if (!byPage.has(p.pageNumber)) byPage.set(p.pageNumber, []);
+    byPage.get(p.pageNumber)!.push(p.text);
+  }
+  return Array.from(byPage.entries()).map(([pageNumber, parts]) => ({
+    pageNumber,
+    text: parts.join('\n\n'),
+  }));
 }
 
 function paginateSections(
@@ -370,9 +477,13 @@ function paginateSections(
 
 async function parseDOCX(buffer: Buffer): Promise<ParsedDocumentResult> {
   let rawText = '';
+  let structuredParagraphs: StructuredParagraph[] = [];
+
   try {
     const htmlRes = await mammoth.convertToHtml({ buffer });
-    rawText = extractParagraphsAndTablesFromHtml(htmlRes.value || '');
+    const extracted = extractParagraphsAndTablesFromHtml(htmlRes.value || '');
+    rawText = extracted.rawText;
+    structuredParagraphs = extracted.structuredParagraphs;
   } catch (err) {
     console.warn('mammoth HTML table extraction fallback to raw text:', err);
   }
@@ -380,18 +491,26 @@ async function parseDOCX(buffer: Buffer): Promise<ParsedDocumentResult> {
   if (!rawText) {
     const result = await mammoth.extractRawText({ buffer });
     rawText = cleanExtractedText(result.value || '');
+    const rawLines = rawText
+      .split(/\n+/)
+      .map((l) => ({ text: l.trim(), isHeading: false }))
+      .filter((x) => x.text.length > 0);
+    structuredParagraphs = finalizeStructuredBlocks(rawLines);
   }
 
-  const paragraphs = rawText.split(/\n\s*\n/).filter((p) => p.trim().length > 0);
-  const pages = paginateSections(paragraphs, 2500);
+  const pages =
+    structuredParagraphs.length > 0
+      ? buildPagesFromStructuredParagraphs(structuredParagraphs)
+      : [{ pageNumber: 1, text: rawText }];
   const totalChars = rawText.length;
 
   return {
     sourceType: 'docx',
-    pages: pages.length > 0 ? pages : [{ pageNumber: 1, text: rawText }],
+    pages,
     pageCount: pages.length || 1,
     totalCharacters: totalChars,
     isScannedWarning: totalChars < 30,
+    structuredParagraphs,
   };
 }
 
@@ -410,6 +529,7 @@ function extractTextFromRtf(rtf: string): string {
 async function parseDOC(buffer: Buffer): Promise<ParsedDocumentResult> {
   const head = buffer.subarray(0, 64).toString('utf-8').trimStart();
   let rawText = '';
+  let structuredParagraphs: StructuredParagraph[] = [];
 
   // Handle disguised ZIP/OOXML, RTF, or HTML saved with .doc extension
   if (buffer.length >= 2 && buffer[0] === 0x50 && buffer[1] === 0x4b) {
@@ -418,7 +538,9 @@ async function parseDOC(buffer: Buffer): Promise<ParsedDocumentResult> {
   } else if (head.startsWith('{\\rtf')) {
     rawText = extractTextFromRtf(buffer.toString('utf-8'));
   } else if (/^(?:<!doctype|<html|<\?xml)/i.test(head)) {
-    rawText = extractParagraphsAndTablesFromHtml(buffer.toString('utf-8'));
+    const extracted = extractParagraphsAndTablesFromHtml(buffer.toString('utf-8'));
+    rawText = extracted.rawText;
+    structuredParagraphs = extracted.structuredParagraphs;
   } else {
     try {
       const extractor = new WordExtractor();
@@ -429,7 +551,22 @@ async function parseDOC(buffer: Buffer): Promise<ParsedDocumentResult> {
         doc.getFootnotes?.() || '',
         doc.getEndnotes?.() || '',
       ]
-        .map((s: string) => s.trim())
+        .map((s: string) =>
+          // Preserve tab-delimited table rows and line-separated paragraphs from word-extractor
+          s
+            .replace(/\r\n/g, '\n')
+            .replace(/\r/g, '\n')
+            .split('\n')
+            .map((line) =>
+              line
+                .split('\t')
+                .map((cell) => cell.replace(/\s+/g, ' ').trim())
+                .filter(Boolean)
+                .join(' | ')
+            )
+            .filter(Boolean)
+            .join('\n\n')
+        )
         .filter((s: string) => s.length > 0);
       rawText = cleanExtractedText(parts.join('\n\n'));
     } catch (err) {
@@ -438,16 +575,27 @@ async function parseDOC(buffer: Buffer): Promise<ParsedDocumentResult> {
     }
   }
 
-  const sections = rawText.split(/\n\s*\n/).filter((p) => p.trim().length > 0);
-  const pages = paginateSections(sections, 2500);
+  if (structuredParagraphs.length === 0 && rawText) {
+    const rawParas = rawText
+      .split(/\n\s*\n/)
+      .map((p) => ({ text: p.trim(), isHeading: false }))
+      .filter((x) => x.text.length > 0);
+    structuredParagraphs = finalizeStructuredBlocks(rawParas);
+  }
+
+  const pages =
+    structuredParagraphs.length > 0
+      ? buildPagesFromStructuredParagraphs(structuredParagraphs)
+      : [{ pageNumber: 1, text: rawText }];
   const totalChars = rawText.length;
 
   return {
     sourceType: 'doc',
-    pages: pages.length > 0 ? pages : [{ pageNumber: 1, text: rawText }],
+    pages,
     pageCount: pages.length || 1,
     totalCharacters: totalChars,
     isScannedWarning: totalChars < 30,
+    structuredParagraphs,
   };
 }
 

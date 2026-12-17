@@ -88,23 +88,106 @@ export class RecursiveTextSplitter {
     filename: string
   ): DocumentChunk[] {
     const fileType = parsed.fileType || parsed.sourceType || 'pdf';
-    const rawChunks =
-      parsed.prechunkedChunks && parsed.prechunkedChunks.length > 0
-        ? parsed.prechunkedChunks
-        : this.createChunksFromPages(parsed.pages, filename, parsed.sourceType, fileType);
+    let rawChunks: DocumentChunk[];
+
+    if (parsed.prechunkedChunks && parsed.prechunkedChunks.length > 0) {
+      rawChunks = parsed.prechunkedChunks;
+    } else if (parsed.structuredParagraphs && parsed.structuredParagraphs.length > 0) {
+      rawChunks = this.createChunksFromStructuredParagraphs(
+        parsed.structuredParagraphs,
+        filename,
+        parsed.sourceType,
+        fileType
+      );
+    } else {
+      rawChunks = this.createChunksFromPages(
+        parsed.pages,
+        filename,
+        parsed.sourceType,
+        fileType
+      );
+    }
 
     return rawChunks.map((chk, idx) => ({
       ...chk,
       sourceType: chk.sourceType || parsed.sourceType,
       fileType: chk.fileType || fileType,
       chunkIndex: idx,
-      metadata: chk.metadata || {
+      metadata: {
         source_file: chk.sourceFile,
         file_type: chk.fileType || fileType,
         page_or_sheet: chk.sheetName || chk.pageNumber,
         chunk_index: idx,
+        ...(chk.sectionHeading ? { section_heading: chk.sectionHeading } : {}),
+        ...(chk.paragraphIndex !== undefined
+          ? { paragraph_index: chk.paragraphIndex }
+          : {}),
       },
     }));
+  }
+
+  public createChunksFromStructuredParagraphs(
+    paragraphs: {
+      text: string;
+      pageNumber: number;
+      paragraphIndex: number;
+      sectionHeading?: string;
+    }[],
+    filename: string,
+    sourceType: SourceType = 'docx',
+    fileType?: string
+  ): DocumentChunk[] {
+    const resolvedFileType = fileType || sourceType;
+    const chunks: DocumentChunk[] = [];
+    let chunkCounter = 1;
+
+    for (const para of paragraphs) {
+      const trimmedPara = para.text.trim();
+      if (!trimmedPara) continue;
+
+      const baseSectionLabel = para.sectionHeading
+        ? `Section: ${para.sectionHeading}, Para ${para.paragraphIndex}`
+        : `Para ${para.paragraphIndex}`;
+
+      if (trimmedPara.length <= this.chunkSize) {
+        const idx = chunkCounter - 1;
+        chunks.push({
+          id: `chk_${chunkCounter++}`,
+          text: trimmedPara,
+          pageNumber: para.pageNumber,
+          sectionOrPara: baseSectionLabel,
+          sourceFile: filename,
+          sourceType,
+          fileType: resolvedFileType,
+          sectionHeading: para.sectionHeading,
+          paragraphIndex: para.paragraphIndex,
+          chunkIndex: idx,
+        });
+      } else {
+        const subPieces = this.splitText(trimmedPara);
+        for (let sIdx = 0; sIdx < subPieces.length; sIdx++) {
+          const idx = chunkCounter - 1;
+          const pieceText =
+            sIdx > 0 && para.sectionHeading && !subPieces[sIdx].startsWith(para.sectionHeading)
+              ? `${para.sectionHeading} (cont.)\n${subPieces[sIdx]}`
+              : subPieces[sIdx];
+          chunks.push({
+            id: `chk_${chunkCounter++}`,
+            text: pieceText,
+            pageNumber: para.pageNumber,
+            sectionOrPara: `${baseSectionLabel} (Part ${sIdx + 1})`,
+            sourceFile: filename,
+            sourceType,
+            fileType: resolvedFileType,
+            sectionHeading: para.sectionHeading,
+            paragraphIndex: para.paragraphIndex,
+            chunkIndex: idx,
+          });
+        }
+      }
+    }
+
+    return chunks;
   }
 
   public createChunksFromPages(

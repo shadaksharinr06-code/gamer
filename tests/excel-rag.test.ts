@@ -56,7 +56,11 @@ async function buildSampleDocxBuffer(): Promise<Buffer> {
     `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
     <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
       <w:body>
-        <w:p><w:r><w:t>Disaster Recovery Policy: All Tier-1 databases use multi-region replication and encrypted snapshots.</w:t></w:r></w:p>
+        <w:p><w:r><w:t>1. Disaster Recovery Overview</w:t></w:r></w:p>
+        <w:p><w:r><w:t>All Tier-1 databases use multi-region replication and encrypted snapshots.</w:t></w:r></w:p>
+        <w:p><w:r><w:t>2. Data Retention Policy</w:t></w:r></w:p>
+        <w:p><w:r><w:t>All customer records are encrypted at rest using AES-256. Audit logs remain archived for 7 years before automated purging.</w:t></w:r></w:p>
+        <w:p><w:r><w:t>Exceptions require written CISO approval.</w:t></w:r></w:p>
         <w:tbl>
           <w:tr>
             <w:tc><w:p><w:r><w:t>Metric</w:t></w:r></w:p></w:tc>
@@ -285,6 +289,27 @@ export async function runAllTests() {
     docxInFile.response.supplemental_knowledge_answer.startsWith('About This Topic (AI Context):')
   );
   assertNoRetrievalJargon(docxInFile.response.supplemental_knowledge_answer, 'DOCX in-file');
+
+  // DOCX heading + multi-sentence paragraph query (must return FULL body facts, NOT just heading/label!)
+  const docxRetention = await executeDualRagQuery({
+    query: 'What is the Data Retention Policy?',
+    sessionId: docxSessionId,
+  });
+  assert.equal(docxRetention.response.found_in_file, true);
+  assert.ok(
+    docxRetention.response.document_grounded_answer.includes('AES-256') &&
+      docxRetention.response.document_grounded_answer.includes('7 years') &&
+      docxRetention.response.document_grounded_answer.includes('automated purging'),
+    `Expected full paragraph facts (AES-256, 7 years, automated purging), got: ${docxRetention.response.document_grounded_answer}`
+  );
+  assert.ok(
+    docxRetention.retrievedChunks.some((c) => c.sectionHeading === '2. Data Retention Policy'),
+    'Retrieved chunks must preserve sectionHeading metadata'
+  );
+  assert.ok(
+    docxRetention.retrievedChunks.some((c) => c.text.includes('CISO approval')),
+    'Nearby neighbor paragraph in same section should be retrieved'
+  );
 
   // Excel in-file aggregation queries (total, filtered merged row, group-by, large sheet max)
   const excelTotal = await executeDualRagQuery({

@@ -173,7 +173,7 @@ export function synthesizeOfflineAnswer(
     .split(/\s+/)
     .filter((w) => w.length > 2);
 
-  const candidateSentences: {
+  const candidatePassages: {
     text: string;
     citation: string;
     score: number;
@@ -181,46 +181,63 @@ export function synthesizeOfflineAnswer(
 
   for (const chunk of chunks) {
     const chunkCitation = formatChunkCitation(chunk);
-    const rawSentences = chunk.text
-      .split(/(?<=[.?!])\s+(?=[A-Z0-9])|\n+/)
-      .map((s) => s.trim())
-      .filter((s) => {
-        if (s.length <= 10) return false;
-        if (/^Sheet:\s+[^|]+\|\s*Columns:/i.test(s)) return false;
-        return true;
-      });
+    const isExcelChunk = chunk.sourceType === 'excel' || Boolean(chunk.sheetName);
 
-    for (const sent of rawSentences) {
-      const sentLower = sent.toLowerCase();
-      let matchCount = 0;
+    if (isExcelChunk) {
+      // For spreadsheets, score individual structured row lines
+      const rowLines = chunk.text
+        .split(/\n+/)
+        .map((s) => s.trim())
+        .filter((s) => s.length > 10 && !/^Sheet:\s+[^|]+\|\s*Columns:/i.test(s));
 
-      for (const term of queryTerms) {
-        if (sentLower.includes(term)) {
-          matchCount += 1;
+      for (const rowLine of rowLines) {
+        const lower = rowLine.toLowerCase();
+        let matchCount = 0;
+        for (const term of queryTerms) {
+          if (lower.includes(term)) matchCount += 1;
+        }
+        if (matchCount > 0) {
+          const density = matchCount / Math.max(1, queryTerms.length);
+          let specificCitation = chunkCitation;
+          const rowMatch = rowLine.match(/^Sheet:\s*([^|]+)\|\s*(Row\s+\d+)\s*\|/i);
+          if (rowMatch) {
+            specificCitation = `File: ${chunk.sourceFile}, Sheet: ${rowMatch[1].trim()}, ${rowMatch[2].trim()}`;
+          }
+          candidatePassages.push({
+            text: rowLine,
+            citation: specificCitation,
+            score: (chunk.score || 0) * 0.5 + density * 0.5,
+          });
         }
       }
+    } else {
+      // For DOC, DOCX, PDF, and TXT: preserve the FULL paragraph text (including heading + all body sentences)
+      // so facts inside matching paragraphs are never dropped by sentence-only splitting.
+      const fullParagraph = chunk.text.trim();
+      if (!fullParagraph) continue;
 
-      if (matchCount > 0) {
-        const density = matchCount / Math.max(1, queryTerms.length);
-        let specificCitation = chunkCitation;
-        const rowMatch = sent.match(/^Sheet:\s*([^|]+)\|\s*(Row\s+\d+)\s*\|/i);
-        if (rowMatch) {
-          specificCitation = `File: ${chunk.sourceFile}, Sheet: ${rowMatch[1].trim()}, ${rowMatch[2].trim()}`;
-        }
+      const searchableLower = `${chunk.sectionHeading || ''} ${fullParagraph}`.toLowerCase();
+      let matchCount = 0;
+      for (const term of queryTerms) {
+        if (searchableLower.includes(term)) matchCount += 1;
+      }
 
-        candidateSentences.push({
-          text: sent,
-          citation: specificCitation,
-          score: (chunk.score || 0) * 0.5 + density * 0.5,
+      if (matchCount > 0 || (chunk.score || 0) >= 0.35) {
+        const density =
+          queryTerms.length > 0 ? matchCount / queryTerms.length : 0;
+        candidatePassages.push({
+          text: fullParagraph,
+          citation: chunkCitation,
+          score: (chunk.score || 0) * 0.55 + density * 0.45,
         });
       }
     }
   }
 
-  candidateSentences.sort((a, b) => b.score - a.score);
-  const topSentences = candidateSentences.slice(0, 5);
+  candidatePassages.sort((a, b) => b.score - a.score);
+  const topPassages = candidatePassages.slice(0, isSpreadsheet ? 5 : 3);
 
-  if (topSentences.length === 0 || (topSentences[0]?.score || 0) < 0.1) {
+  if (topPassages.length === 0 || (topPassages[0]?.score || 0) < 0.1) {
     if (chunks[0] && (chunks[0].score || 0) > 0.35) {
       const bestChunk = chunks[0];
       const citation = formatChunkCitation(bestChunk);
@@ -250,11 +267,11 @@ export function synthesizeOfflineAnswer(
   const citationsSet = new Set<string>();
   const assembledPoints: string[] = [];
 
-  for (const s of topSentences) {
-    if (!seenTexts.has(s.text)) {
-      seenTexts.add(s.text);
-      citationsSet.add(s.citation);
-      assembledPoints.push(`• "${s.text}" [${s.citation}]`);
+  for (const p of topPassages) {
+    if (!seenTexts.has(p.text)) {
+      seenTexts.add(p.text);
+      citationsSet.add(p.citation);
+      assembledPoints.push(`• ${p.text}\n  [Source: ${p.citation}]`);
     }
   }
 

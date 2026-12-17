@@ -5,6 +5,8 @@ export interface ChunkMetadata {
   file_type: string;
   page_or_sheet: string | number;
   chunk_index: number;
+  section_heading?: string;
+  paragraph_index?: number;
 }
 
 export interface TabularRow {
@@ -63,6 +65,8 @@ export interface DocumentChunk {
   rowRange?: string;
   rowStart?: number;
   rowEnd?: number;
+  sectionHeading?: string;
+  paragraphIndex?: number;
   chunkIndex?: number;
   metadata?: ChunkMetadata;
   embedding?: number[];

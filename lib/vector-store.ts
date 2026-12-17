@@ -84,7 +84,10 @@ export class VectorStore {
     let totalLen = 0;
 
     for (const chunk of chunks) {
-      const tokens = tokenize(chunk.text);
+      const searchableText = chunk.sectionHeading
+        ? `${chunk.sectionHeading} ${chunk.text}`
+        : chunk.text;
+      const tokens = tokenize(searchableText);
       const tf = new Map<string, number>();
       const seen = new Set<string>();
 
@@ -292,8 +295,8 @@ export class VectorStore {
       }
     }
 
-    // Hybrid Fusion
-    const scoredChunks = session.chunks.map((chunk, idx) => {
+    // Hybrid Fusion (preserving original array index for nearby context expansion)
+    const scoredWithIdx = session.chunks.map((chunk, idx) => {
       let finalScore = bm25Scores[idx];
 
       if (queryEmbedding && chunk.embedding) {
@@ -303,15 +306,46 @@ export class VectorStore {
       }
 
       return {
-        ...chunk,
-        score: Math.round(finalScore * 1000) / 1000,
+        idx,
+        chunk: {
+          ...chunk,
+          score: Math.round(finalScore * 1000) / 1000,
+        },
       };
     });
 
     // Sort descending
-    scoredChunks.sort((a, b) => (b.score || 0) - (a.score || 0));
+    scoredWithIdx.sort((a, b) => (b.chunk.score || 0) - (a.chunk.score || 0));
 
-    return scoredChunks.slice(0, topK);
+    const primary = scoredWithIdx.slice(0, topK);
+    const seenIds = new Set(primary.map((p) => p.idx));
+    const expanded: DocumentChunk[] = primary.map((p) => p.chunk);
+
+    // Nearby context expansion for prose documents (DOC/DOCX/PDF/TXT):
+    // Pull adjacent paragraph/part when top hits are short or share the same section heading.
+    for (const item of primary.slice(0, 2)) {
+      if ((item.chunk.score || 0) <= 0 || item.chunk.sourceType === 'excel') continue;
+      const nextIdx = item.idx + 1;
+      if (nextIdx < session.chunks.length && !seenIds.has(nextIdx)) {
+        const nextRaw = session.chunks[nextIdx];
+        const sameSection =
+          Boolean(item.chunk.sectionHeading) &&
+          item.chunk.sectionHeading === nextRaw.sectionHeading;
+        const isContinuation =
+          item.chunk.text.length < 350 ||
+          item.chunk.sectionOrPara.includes('(Part ') ||
+          sameSection;
+        if (isContinuation) {
+          seenIds.add(nextIdx);
+          expanded.push({
+            ...nextRaw,
+            score: Math.round(((item.chunk.score || 0) * 0.85) * 1000) / 1000,
+          });
+        }
+      }
+    }
+
+    return expanded.slice(0, topK + 2);
   }
 
   public getSession(sessionId: string): SessionData | undefined {

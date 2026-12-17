@@ -136,6 +136,8 @@ export async function POST(req: NextRequest) {
         rowRange: c.rowRange,
         rowStart: c.rowStart,
         rowEnd: c.rowEnd,
+        sectionHeading: c.sectionHeading,
+        paragraphIndex: c.paragraphIndex,
         chunkIndex: c.chunkIndex,
         metadata: c.metadata,
       })),
